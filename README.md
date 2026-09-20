@@ -17,7 +17,7 @@ the best identities it has found.
 Two commands. You do not need to know Python, Rust or CUDA.
 
 ```bash
-git clone https://github.com/TomkoLabs/MeshCore-Vanity-Harvester
+git clone <your-repository-url> MeshCore-Vanity-Harvester
 cd MeshCore-Vanity-Harvester && bash install.sh --run
 ```
 
@@ -334,20 +334,27 @@ Each accepted key mc-keygen returns is re-derived here with an independent Ed255
 is allowed near the leaderboards, so a buggy or hostile backend cannot poison
 the results.
 
-Finds from either engine are announced as they happen, tagged with the engine
-and their position on the hall of fame:
+Notable finds from every engine are tagged with the engine and their actual
+hall or category rank:
 
 ```text
-  FOUND GPU   #1 EEEEEEEEEE6A09CDBC72A4113F0E5D8C7B1A2E93D4C60F8B5A7E2C91D3B4068F  36.00 bits  ·  'E' run of 10 characters
-  FOUND CPU   #4 5AFEEE0EEFEF724C3DA491B7E85C0D2F6A3B98E14C7D50F2A6B8E3C91D7405A6B  18.69 bits  ·  word '5AFE' extends with 2 more 'E'
+  FOUND GPU hall #1 EEEEEEEEEE6A09CDBC72A4113F0E5D8C7B1A2E93D4C60F8B5A7E2C91D3B4068F  36.00 bits  ·  'E' run of 10 characters
+  FOUND CPU word #4 5AFEEE0EEFEF724C3DA491B7E85C0D2F6A3B98E14C7D50F2A6B8E3C91D7405A6B  18.69 bits  ·  word '5AFE' extends with 2 more 'E'
 ```
 
-A line is printed only for a key that actually earned a place — the top ten of
-the overall hall of fame, or the top ten of its own pattern category. The vast
-majority of keys examined never appear; they are scored and discarded. Ranking
+A line is printed only for a key that actually earned a place in the top ten of
+the overall hall of fame or its own pattern category, with at most one live find
+announcement every five seconds across all engines. Every accepted key is still
+saved, including finds whose announcements are suppressed. The regular 30-second
+status updates report throughput and board counts. Ranking
 against the category boards as well as the hall is what keeps the CPU visible:
 once the GPU has filled the overall top ten with thirty-bit prefixes, a strong
-CPU find in a different family still gets announced under its own board.
+CPU find in a different family can still be announced under its own board.
+
+`--top` verifies saved identities using the installed native backend when
+available, without starting a search or building anything. If verification
+needs the slower Python fallback, it shows progress; Ctrl+C exits cleanly.
+Viewing the boards does not rewrite or archive saved files.
 
 A cheap pre-filter stands in front of the full scorer and rejects about 99.95%
 of keys. Its one hard contract is that it must never reject a key the full

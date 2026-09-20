@@ -245,11 +245,10 @@ class Config:
     max_worker_restarts: int = 5
     worker_restart_window_seconds: float = 300.0
 
-    # A find is announced when it lands this high on the hall of fame. CPU
-    # announcements are rate limited because the boards fill in a burst at
-    # startup; a new number one always gets through.
+    # All engines share a top-rank gate and a burst limit. Silent accepted
+    # finds still enter the boards, journal and checkpoints normally.
     notable_rank: int = 10
-    notable_min_interval_seconds: float = 1.0
+    notable_min_interval_seconds: float = 5.0
 
     @classmethod
     def create(

@@ -922,7 +922,6 @@ class KeygenEngine:
         if analysis["score"] < cutoff:
             return previous  # Native screening is conservative; Python ranks.
         private, seed = normalize_external_private_key(payload, public)
-        analysis["reasons"] = [f"{self.mode.upper()} prefix-pattern harvesting", *analysis["reasons"]][:8]
         self._record_match({
             "private_key_hex": private, "seed_hex": seed, "public_key_hex": public,
             "analysis": analysis, "matched_prefix": None,

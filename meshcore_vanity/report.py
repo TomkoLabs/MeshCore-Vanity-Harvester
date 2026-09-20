@@ -14,6 +14,8 @@ import sys
 import time
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
+from .leaderboards import hall_rank
+
 BOLD = "\033[1m"
 DIM = "\033[2m"
 GREEN = "\033[32m"
@@ -224,7 +226,7 @@ def backend_summary(
         return "GPU off"
     label = "GPU" if mode == "gpu" else "mc-keygen"
     if harvesting:
-        return f"{label} {rate(keys_per_second)} ({matches} found, prefix patterns, up to 64 characters)"
+        return f"{label} {rate(keys_per_second)} ({matches} matches)"
     if active_campaign:
         activity = f"hunting {len(active_campaign)}x{len(active_campaign[0])}-char for {duration(campaign_elapsed)}"
     else:
@@ -237,6 +239,7 @@ def match_line(
     record: Mapping[str, Any],
     keys_per_second: Optional[float] = None,
     rank: Optional[int] = None,
+    board: Optional[str] = None,
 ) -> str:
     """One line per notable find, from either engine, tagged with its source."""
     reason = (record.get("reasons") or ["match"])[0]
@@ -245,6 +248,8 @@ def match_line(
     source = str(record.get("source", ""))
     tag = "GPU" if "gpu" in source else ("MCK" if "keygen" in source else "CPU")
     position = f"#{rank}" if rank else "  "
+    if board:
+        position = f"{board} {position}"
     speed = f"  ·  {rate(keys_per_second)}" if keys_per_second else ""
     return (
         style.good(f"  FOUND {tag} ")
@@ -253,6 +258,48 @@ def match_line(
         + style.bold(str(record["public_key"]))
         + f"  {float(record['rarity_bits']):.2f} bits  ·  {reason}{speed}"
     )
+
+
+class FindAnnouncements:
+    """One shared announcement policy for CPU, native CPU and GPU results.
+
+    Only actual top-ranked board members are eligible. Throttling affects
+    presentation only; the supervisor has already saved every accepted find.
+    """
+
+    def __init__(self, style: Style, notable_rank: int = 10,
+                 minimum_interval: float = 5.0, stream=None) -> None:
+        self.style = style
+        self.notable_rank = notable_rank
+        self.minimum_interval = minimum_interval
+        self.stream = stream or sys.stderr
+        self.last_shown: Optional[float] = None
+
+    def announce(self, record, hall, categories, family=None, keys_per_second=None) -> bool:
+        public = record["public_key"]
+        placement = None
+        choices = [("hall", hall)]
+        if family:
+            choices.append((family, categories.get(family, {})))
+        for name, board in choices:
+            # hall_rank also computes hypothetical insertion positions; a key
+            # refused by diversity limits must not look like a board member.
+            if public not in board:
+                continue
+            rank = hall_rank(board, record)
+            if rank <= self.notable_rank:
+                placement = (name, rank)
+                break
+        if placement is None:
+            return False
+        now = time.monotonic()
+        if self.last_shown is not None and now - self.last_shown < self.minimum_interval:
+            return False
+        self.last_shown = now
+        name, rank = placement
+        print(match_line(self.style, record, keys_per_second, rank, name),
+              file=self.stream, flush=True)
+        return True
 
 
 class RestoreProgress:
@@ -360,9 +407,11 @@ def summary_block(
         ("CPU keys tried", f"{count(attempts_run)} in {duration(elapsed_run)}"),
     ], indent="  "))
     if backend_stats:
+        activity = ("prefix harvesting" if backend_stats.get("harvesting") else
+                    f"{backend_stats['found']}/{backend_stats['total']} targets satisfied")
         lines.extend(labelled([
             ("mc-keygen", f"{backend_stats['matches']} matches, "
-                          f"{backend_stats['found']}/{backend_stats['total']} targets satisfied, "
+                          f"{activity}, "
                           f"{rate(backend_stats['keys_per_second'])}"),
         ], indent="  "))
 

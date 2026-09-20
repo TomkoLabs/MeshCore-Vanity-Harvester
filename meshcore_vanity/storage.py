@@ -905,13 +905,14 @@ def archive_prior_scores(path: Path) -> None:
         atomic_write_json(archive, payload, private=True, keep_backup=False)
 
 
-def restore_state(config: Config, progress=None, verifier=None):
+def restore_state(config: Config, progress=None, verifier=None, *, archive: bool = True):
     """Return boards plus provenance: (unique, hall, categories, attempts,
     elapsed, events, source, statistics_approximate, rescored_count)."""
     board_config = config.boards
     # Only the private snapshot can be restored from: the public one carries no
     # key material, so a record from it could never be validated or used.
-    archive_prior_scores(config.paths.private_state)
+    if archive:
+        archive_prior_scores(config.paths.private_state)
     loaded = load_state_file(config.paths.private_state, board_config, progress, verifier)
     if loaded is not None:
         unique, hall, categories, attempts, elapsed, events, rescored = loaded

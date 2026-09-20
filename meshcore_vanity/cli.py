@@ -33,7 +33,6 @@ from .leaderboards import (
     Record,
     board_diversity,
     current_cutoff,
-    hall_rank,
     insert_by_public_key,
     insert_category,
     insert_unique,
@@ -43,6 +42,7 @@ from .leaderboards import (
 )
 from .report import (
     RestoreProgress,
+    FindAnnouncements,
     Style,
     backend_summary,
     count,
@@ -50,7 +50,6 @@ from .report import (
     engine_block,
     labelled,
     leaderboard_table,
-    match_line,
     ranking_footnote,
     resume_line,
     status_line,
@@ -212,7 +211,14 @@ def config_from_arguments(arguments: argparse.Namespace) -> Config:
 
 def show_leaderboards(config: Config, style: Style, limit: int, board: str) -> int:
     """Print the saved boards without starting a search."""
-    unique, hall, categories, attempts, elapsed, _events, source, _approx, _rescored = restore_state(config)
+    install_early_interrupt_handlers()
+    try:
+        binary = find_binary(config.gpu, allow_build=False)
+        unique, hall, categories, attempts, elapsed, _events, source, _approx, _rescored = restore_state(
+            config, RestoreProgress(style), make_pair_verifier(binary), archive=False)
+    except KeyboardInterrupt:
+        print("\nStopped while loading leaderboards.", file=sys.stderr)
+        return 130
     if source == "new":
         print(f"No results yet in {config.paths.data_directory}.")
         print("Run ./run.sh to start harvesting.")
@@ -487,6 +493,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print("\n".join(labelled([
         ("Saving to", str(config.paths.data_directory)),
         ("Compute source", config.node_id),
+        ("Live finds", f"top {config.notable_rank} in hall/category; at most one every "
+                       f"{config.notable_min_interval_seconds:g}s (all accepted keys are saved)"),
         ("Boards", f"{config.boards.top_repeater_ids} repeater IDs, "
                    f"{config.boards.top_vanity_keys} hall (max {config.boards.max_per_signature} per shape), "
                    f"{config.boards.top_category_keys} per category"),
@@ -524,7 +532,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     last_checkpoint = start_monotonic
     last_urgent = 0.0
     last_health = start_monotonic
-    last_announced = 0.0
+    announcements = FindAnnouncements(style, config.notable_rank, config.notable_min_interval_seconds)
     cpu_found = 0
     last_backup = 0.0
     checkpoint_failures = 0
@@ -567,31 +575,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if keep_backup:
             last_backup = now_wall
         return True
-
-    def announce(record: Record, keys_per_second=None, always: bool = False,
-                 family: Optional[str] = None) -> None:
-        """Print a find worth interrupting the status line for.
-
-        Rank against the hall of fame *and* against the record's own category
-        board. Once the hall fills with deep GPU prefixes a strong CPU find can
-        no longer reach the top ten overall, and announcing only on the hall
-        made the CPU workers look idle for hours while they were still working.
-        """
-        nonlocal last_announced
-        rank = hall_rank(hall, record)
-        notable = rank <= config.notable_rank
-        if not notable and family:
-            board = categories.get(family) or {}
-            notable = hall_rank(board, record) <= config.notable_rank
-        if not (always or notable):
-            return
-        now = time.monotonic()
-        if (not always and rank > 1
-                and now - last_announced < config.notable_min_interval_seconds):
-            return
-        last_announced = now
-        print(match_line(style, record, keys_per_second, rank),
-              file=sys.stderr, flush=True)
 
     def accept(record: Record, now: float) -> Optional[str]:
         """Returns the category family that took it, "" if only other boards
@@ -645,8 +628,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             float(message.get("gpu_elapsed_seconds", 0.0)), 3)
         record["gpu_targets_completed_by_result"] = list(
             message.get("newly_completed_targets", []))
-        if accept(record, time.monotonic()) is not None:
-            announce(record, message.get("gpu_measured_keys_per_second"), always=True)
+        taken = accept(record, time.monotonic())
+        if taken is not None:
+            announcements.announce(record, hall, categories, family=taken or None,
+                                   keys_per_second=message.get("gpu_measured_keys_per_second"))
 
     exit_code = 0
     try:
@@ -663,7 +648,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 taken = accept(record, time.monotonic())
                 if taken is not None:
                     cpu_found += 1
-                    announce(record, family=taken or None)
+                    announcements.announce(record, hall, categories, family=taken or None)
                 if engine is not None:
                     engine.register_public_key(public_key_hex)
             except queue.Empty:
@@ -778,6 +763,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         snapshot = engine.snapshot()
         backend_stats = {
             "matches": snapshot["matches_total"],
+            "harvesting": engine.harvesting,
             "found": len(snapshot["found_prefixes"]),
             "total": len(engine.targets),
             "keys_per_second": snapshot["keys_per_second"],
