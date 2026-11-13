@@ -1,3 +1,7 @@
+> Apple Silicon Metal support has been restored as a candidate. See
+> [installation and pending hardware acceptance](../../docs/apple-silicon.md).
+> The CUDA documentation below remains applicable to Linux.
+
 # GPU acceleration
 
 Build with `cargo build --release --features cuda --locked`. The locked CUDA

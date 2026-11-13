@@ -138,7 +138,7 @@ def slow(*args):
 
 with mock.patch("meshcore_vanity.cli.find_binary", return_value=None), mock.patch(
         "meshcore_vanity.leaderboards.public_key_from_meshcore_private", side_effect=slow):
-    sys.exit(cli.main(["--top", "10", "--no-colour", "--data-dir", sys.argv[1]]))
+    sys.exit(cli.main(["--search-now", "--top", "10", "--no-colour", "--data-dir", sys.argv[1]]))
 '''
         for signum in (signal.SIGINT, signal.SIGTERM):
             with self.subTest(signal=signum):

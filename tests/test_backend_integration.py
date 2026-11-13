@@ -48,7 +48,7 @@ def real_binary_state() -> str:
     return "stale" if REAL_BINARY.stat().st_mtime < newest else "current"
 
 # Short prefixes so the stub finds one on a CPU in a fraction of a second.
-QUICK_GPU = GpuConfig(min_target_length=3, max_target_length=4,
+QUICK_GPU = GpuConfig(backend="cuda", min_target_length=3, max_target_length=4,
                       max_prefixes_per_campaign=64,
                       campaign_time_slice_seconds=60.0,
                       run_startup_self_test=True)
@@ -64,8 +64,10 @@ class StubEnvironment:
     def __enter__(self):
         self.previous = {
             "FAKE_MC_KEYGEN_MODE": os.environ.get("FAKE_MC_KEYGEN_MODE"),
+            "PATH": os.environ.get("PATH"),
             "FAKE_MC_KEYGEN_IMPORT_PATH": os.environ.get("FAKE_MC_KEYGEN_IMPORT_PATH"),
         }
+        os.environ["PATH"] = str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", "")
         os.environ["FAKE_MC_KEYGEN_MODE"] = self.mode
         os.environ["FAKE_MC_KEYGEN_IMPORT_PATH"] = os.pathsep.join(sys.path)
         return self
@@ -109,7 +111,7 @@ class CapabilityDetectionTests(unittest.TestCase):
         with StubEnvironment("cpu"):
             capabilities = detect_capabilities(stub_binary())
         self.assertFalse(capabilities["gpu"])
-        status = describe_backend(GpuConfig(), stub_binary(), capabilities)
+        status = describe_backend(GpuConfig(backend="cuda", ), stub_binary(), capabilities)
         self.assertTrue(status.active)
         self.assertEqual(status.mode, "cpu")
 
@@ -426,6 +428,9 @@ class GpuPresenceTests(unittest.TestCase):
 
     def test_a_deviceless_run_still_produces_matches(self):
         """The point of the fix: this machine should search, not give up."""
+        environment = StubEnvironment("gpu")
+        environment.__enter__()
+        self.addCleanup(environment.__exit__, None, None, None)
         engine = self._engine(None)
         engine.start()
         try:

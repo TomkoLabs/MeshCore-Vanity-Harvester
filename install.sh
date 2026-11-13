@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
 #
-# One-shot installer for MeshCore-Vanity-Harvester on Debian and derivatives.
+# One-shot installer for MeshCore-Vanity-Harvester on Linux and Apple Silicon macOS.
 #
 #   ./install.sh          install, then print how to start
-#   ./install.sh --run    install, then start harvesting immediately
+#   ./install.sh --run    install, then start the idle controller
 #
 # What it does, in order:
-#   1. installs the handful of apt packages Python needs
+#   1. checks platform prerequisites (apt packages on Linux)
 #   2. creates a virtual environment and installs the harvester into it
-#   3. looks for an NVIDIA GPU, and only if one is present does it set up Rust
-#      and build the mc-keygen CUDA backend
+#   3. builds CUDA for NVIDIA on Linux, or mandatory Metal on Apple Silicon
 #   4. verifies the result
 #
-# Rust is optional on purpose. Without a GPU the harvester runs fine on Python
+# On Linux, Rust is optional on purpose. Without a GPU the harvester runs fine on Python
 # alone, so a plain Debian box never has to wait for a toolchain it cannot use.
 
 set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 VENV_DIR="$PROJECT_DIR/.venv"
+PYTHON="${PYTHON:-python3}"
 MIN_RUST_VERSION="1.88"
 RUN_AFTER_INSTALL=0
 FORCE_CPU=0
@@ -47,12 +47,33 @@ fail()  { printf '\033[31merror: %s\033[0m\n' "$*" >&2; exit 1; }
 
 # --- 0. sanity ------------------------------------------------------------
 
-[ "$(uname -s)" = "Linux" ] || warn "This installer targets Debian Linux; continuing anyway."
+PLATFORM="$(uname -s)"
+case "$PLATFORM" in
+  Darwin)
+    [ "$(uname -m)" = "arm64" ] || fail "macOS requires native Apple Silicon; exit Rosetta and use an arm64 terminal."
+    if ! command -v xcode-select >/dev/null 2>&1 || ! xcode-select -p >/dev/null 2>&1; then
+      fail "Install Apple Command Line Tools once: xcode-select --install (then rerun this installer)."
+    fi
+    xcrun --find clang >/dev/null 2>&1 \
+      || fail "Apple clang is unavailable. Complete Xcode/Command Line Tools setup and run xcode-select --install."
+    # shellcheck disable=SC1091
+    [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
+    if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
+      fail "Install native stable Rust from https://rustup.rs (Rust >= $MIN_RUST_VERSION), then rerun ./install.sh."
+    fi
+    rustc -vV | grep 'host: aarch64-apple-darwin' >/dev/null \
+      || fail "Use native aarch64-apple-darwin Rust, not an Intel/Rosetta toolchain."
+    ;;
+  Linux) ;;
+  *) fail "Supported hosts are Linux and Apple Silicon macOS." ;;
+esac
 
 info "project checkout: $PROJECT_DIR"
-if command -v git >/dev/null 2>&1 && git -C "$PROJECT_DIR" rev-parse --is-inside-work-tree \
+if [ -e "$PROJECT_DIR/.git" ] && command -v git >/dev/null 2>&1 && git -C "$PROJECT_DIR" rev-parse --is-inside-work-tree \
     >/dev/null 2>&1; then
   info "source revision: $(git -C "$PROJECT_DIR" describe --always --dirty --tags)"
+elif [ -f "$PROJECT_DIR/SOURCE_REVISION" ]; then
+  info "source revision: $(cat "$PROJECT_DIR/SOURCE_REVISION") (archive; verify its checksum)"
 fi
 
 SUDO=""
@@ -96,17 +117,29 @@ chmod +x "$PROJECT_DIR/run.sh" "${BASH_SOURCE[0]}" 2>/dev/null || true
 # --- 1. system packages ---------------------------------------------------
 
 step "Checking system packages"
-apt_install python3 python3-venv python3-pip ca-certificates
+if [ "$PLATFORM" = "Linux" ]; then
+  apt_install python3 python3-venv python3-pip ca-certificates
+fi
 
-command -v python3 >/dev/null 2>&1 || fail "python3 is not installed and could not be installed automatically."
+command -v "$PYTHON" >/dev/null 2>&1 || fail "Install Python 3.10+ (native arm64 on macOS, for example brew install python), then rerun ./install.sh."
 
-PYTHON_OK=$(python3 - <<'PY'
+PYTHON_OK=$("$PYTHON" - <<'PY'
 import sys
 print("yes" if sys.version_info >= (3, 10) else "no")
 PY
 )
-[ "$PYTHON_OK" = "yes" ] || fail "Python 3.10 or newer is required (found $(python3 -V 2>&1))."
-info "$(python3 -V 2>&1)"
+[ "$PYTHON_OK" = "yes" ] || fail "Python 3.10 or newer is required (found $("$PYTHON" -V 2>&1))."
+info "$("$PYTHON" -V 2>&1)"
+if [ "$PLATFORM" = "Darwin" ]; then
+  [ "$("$PYTHON" -c 'import platform; print(platform.machine())')" = "arm64" ] \
+    || fail "Use native arm64 Python; an Intel/Rosetta Python is unsupported."
+  "$PYTHON" - "$MIN_RUST_VERSION" "$(rustc --version | awk '{print $2}')" <<'PYRUST' \
+    || fail "Rust >= $MIN_RUST_VERSION is required. Run rustup update stable."
+import sys
+parts = lambda value: tuple(int(x) for x in value.split('-')[0].split('.')[:2])
+raise SystemExit(0 if parts(sys.argv[2]) >= parts(sys.argv[1]) else 1)
+PYRUST
+fi
 
 # --- 2. Python environment ------------------------------------------------
 
@@ -117,7 +150,7 @@ step "Creating the Python environment"
 # with a bare "No such file or directory". Check before trusting it.
 venv_is_healthy() {
   [ -x "$VENV_DIR/bin/python" ] || return 1
-  "$VENV_DIR/bin/python" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' \
+  "$VENV_DIR/bin/python" -c 'import platform, sys; raise SystemExit(0 if sys.version_info >= (3, 10) and (platform.system() != "Darwin" or platform.machine() == "arm64") else 1)' \
     >/dev/null 2>&1 || return 1
   "$VENV_DIR/bin/python" -m pip --version >/dev/null 2>&1 || return 1
   return 0
@@ -130,7 +163,7 @@ if [ -d "$VENV_DIR" ] && ! venv_is_healthy; then
 fi
 
 if [ ! -d "$VENV_DIR" ]; then
-  if ! python3 -m venv "$VENV_DIR" 2>/tmp/venv-error.$$; then
+  if ! "$PYTHON" -m venv "$VENV_DIR" 2>/tmp/venv-error.$$; then
     sed 's/^/      /' /tmp/venv-error.$$ >&2 || true
     rm -f /tmp/venv-error.$$
     fail "could not create a virtual environment in $VENV_DIR.
@@ -168,14 +201,25 @@ info "harvester installed into the environment"
 # --- 3. optional GPU backend ---------------------------------------------
 
 GPU_PRESENT=0
-if [ "$FORCE_CPU" -eq 0 ] && command -v nvidia-smi >/dev/null 2>&1; then
+if [ "$PLATFORM" = "Linux" ] && [ "$FORCE_CPU" -eq 0 ] && command -v nvidia-smi >/dev/null 2>&1; then
   if nvidia-smi --query-gpu=name --format=csv,noheader >/dev/null 2>&1; then
     GPU_PRESENT=1
   fi
 fi
 
 step "Checking for a GPU"
-if [ "$FORCE_CPU" -eq 1 ]; then
+if [ "$PLATFORM" = "Darwin" ] && [ "$FORCE_CPU" -eq 0 ]; then
+  info "Building the tracked Metal backend for Apple Silicon"
+  CARGO_TARGET_DIR="$PROJECT_DIR/mc-keygen/target" cargo build --release --features metal --locked --target aarch64-apple-darwin \
+    --manifest-path "$PROJECT_DIR/mc-keygen/Cargo.toml" \
+    || fail "Metal build failed. Check native Rust and Apple developer tools; no CPU fallback was installed."
+  # Explicit target avoids a user's Cargo default accidentally selecting x86_64.
+  mkdir -p "$PROJECT_DIR/mc-keygen/target/release"
+  cp "$PROJECT_DIR/mc-keygen/target/aarch64-apple-darwin/release/mc-keygen" \
+     "$PROJECT_DIR/mc-keygen/target/release/mc-keygen"
+  "$VENV_DIR/bin/python" "$PROJECT_DIR/scripts/verify_metal.py" \
+    || fail "Metal verification failed; installation is not ready. See the diagnostic above."
+elif [ "$FORCE_CPU" -eq 1 ]; then
   info "--cpu-only requested; skipping the mc-keygen build"
 elif [ "$GPU_PRESENT" -eq 0 ]; then
   info "No NVIDIA GPU detected. The harvester will run CPU-only, which needs"
@@ -244,9 +288,11 @@ step "Ready"
 cat <<MESSAGE
     Start harvesting:      ./run.sh
     Stop it:               press Ctrl+C (state is saved on exit)
-    Results appear in:     $DATA_DIR
+    Prepare stable service: .venv/bin/meshcore prepare-service
+    Find configured data:   meshcore locate data
+    Legacy direct-worker default: $DATA_DIR
 
-    Keep data/ private. Anyone holding a saved private key controls that
+    Keep configured state private. Anyone holding a saved private key controls that
     MeshCore identity.
 MESSAGE
 

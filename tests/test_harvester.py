@@ -23,7 +23,7 @@ SHIM = PROJECT_ROOT / "meshcore_vanity_harvester.py"
 
 def run(*arguments: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, str(SHIM), *arguments],
+        [sys.executable, str(SHIM), "--search-now", *arguments],
         cwd=str(PROJECT_ROOT), capture_output=True, text=True, timeout=300, check=False,
     )
 

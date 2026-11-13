@@ -131,8 +131,11 @@ def engine_block(
         lines.append("  " + style.dim("→ " + backend.remedy))
 
     lines.append("")
-    lines.append(f"  CPU   {cpu_workers} workers of {total_cpus} logical CPUs   "
-                 + style.dim("desirable first six characters; longer prefix patterns"))
+    if cpu_workers:
+        lines.append(f"  CPU   {cpu_workers} workers of {total_cpus} logical CPUs   "
+                     + style.dim("desirable first six characters; longer prefix patterns"))
+    else:
+        lines.append("  CPU   key verification and supervision only; 0 discovery workers")
     if backend.active:
         device = "GPU" if backend.mode == "gpu" else "CPU"
         if backend.harvesting:

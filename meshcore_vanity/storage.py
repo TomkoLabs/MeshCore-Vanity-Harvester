@@ -305,6 +305,13 @@ def merge_compute_ledgers(ledgers: Iterable[Mapping[str, Mapping[str, Any]]]) ->
 
 def acquire_single_instance_lock(paths: Paths):
     ensure_secure_directory(paths)
+    inherited = os.environ.pop("MESHCORE_LOCK_FD", None)
+    if inherited is not None:
+        fd = int(inherited)
+        actual, expected = os.fstat(fd), paths.lock.stat()
+        if (actual.st_dev, actual.st_ino) != (expected.st_dev, expected.st_ino):
+            raise RuntimeError("controller lock does not match data directory")
+        return os.fdopen(fd, "a+", encoding="utf-8")
     lock_file = paths.lock.open("a+", encoding="utf-8")
     os.chmod(paths.lock, PRIVATE_MODE)
     try:

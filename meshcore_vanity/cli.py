@@ -163,6 +163,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--board", default="hall",
                         choices=("hall", "ids", "word", "single_run", "periodic", "sequence", "all"),
                         help="which board --top shows (default: hall)")
+    parser.add_argument("--search-now", action="store_true",
+                        help="explicit development override: bypass idle policy in foreground")
     parser.add_argument("--no-gpu", action="store_true",
                         help="do not use the mc-keygen backend even if it is available")
     parser.add_argument("--prefix-campaigns", action="store_true",
@@ -393,6 +395,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"Configuration error: {error}", file=sys.stderr)
         return 2
 
+    if not (arguments.search_now or arguments.version or arguments.self_test
+            or arguments.top is not None or arguments.merge is not None):
+        from .controller import load_config, run
+        host_config = load_config()
+        if arguments.data_dir:
+            host_config['data_dir'] = str(arguments.data_dir)
+            host_config['control_dir'] = str(arguments.data_dir / 'control')
+        host_config['worker_args'] = list(argv if argv is not None else sys.argv[1:])
+        # Ownership/data are passed separately by the controller.
+        for index in range(len(host_config['worker_args'])-1, -1, -1):
+            if host_config['worker_args'][index] == '--data-dir':
+                del host_config['worker_args'][index:index+2]
+            elif host_config['worker_args'][index].startswith('--data-dir='):
+                del host_config['worker_args'][index]
+        import logging
+        logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
+        return run(host_config)
+
     try:
         run_self_tests(config)
     except (RuntimeError, ValueError) as error:
@@ -404,6 +424,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         binary = find_binary(config.gpu, allow_build=False)
         capabilities = detect_capabilities(binary) if binary else None
         backend = describe_backend(config.gpu, binary, capabilities)
+        if config.gpu.enabled and config.gpu.backend == "metal" and not backend.active:
+            print(f"Metal setup failed: {backend.remedy}", file=sys.stderr)
+            return 1
         print(style.good("Self-test passed."))
         print("\n".join(labelled([
             ("Dictionary", catalog_summary()),
@@ -434,6 +457,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         # Locate the backend before restoring: it can re-derive saved keys far
         # faster than Python can, and restoring is where that matters most.
         binary = find_binary(config.gpu)
+        if config.gpu.enabled and config.gpu.backend == "metal":
+            status = describe_backend(config.gpu, binary, detect_capabilities(binary) if binary else None)
+            if not status.active:
+                print(f"Metal setup failed: {status.remedy}", file=sys.stderr)
+                lock_file.close()
+                return 1
 
         (unique, hall, categories, attempts_before, elapsed_before,
          leaderboard_events, recovery_source, statistics_approximate, rescored) = restore_state(
@@ -532,6 +561,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     last_checkpoint = start_monotonic
     last_urgent = 0.0
     last_health = start_monotonic
+    last_telemetry = 0.0
     announcements = FindAnnouncements(style, config.notable_rank, config.notable_min_interval_seconds)
     cpu_found = 0
     last_backup = 0.0
@@ -636,6 +666,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     exit_code = 0
     try:
         while not shutdown_requested:
+            owner = os.environ.get('MESHCORE_CONTROLLER_PID')
+            if owner and os.getppid() != int(owner):
+                request_shutdown()
+                break
             now = time.monotonic()
             if config.max_runtime_seconds and now - start_monotonic >= config.max_runtime_seconds:
                 request_shutdown()
@@ -663,11 +697,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 if kind == "keygen_result":
                     accept_backend_result(message)
                 else:
+                    if kind in ("keygen_disabled", "keygen_error") and config.gpu.backend == "metal":
+                        raise RuntimeError(f"Metal stopped: {message.get('message', kind)}; run ./install.sh to verify it")
                     print(style.dim(f"  mc-keygen: {message.get('message', kind)}"),
                           file=sys.stderr, flush=True)
 
             now = time.monotonic()
             elapsed_this_run = now - start_monotonic
+
+            if os.environ.get('MESHCORE_CONTROL_DIR') and now-last_telemetry >= .5:
+                from .activity import atomic_json
+                snapshot = engine.snapshot() if engine else {}
+                atomic_json(Path(os.environ['MESHCORE_CONTROL_DIR'])/'worker.json', {
+                    'pid': os.getpid(), 'backend': config.gpu.backend if engine and engine.mode == 'gpu' else 'cpu',
+                    'device': backend.headline, 'cpu_workers': len(workers),
+                    'keys_per_second': snapshot.get('keys_per_second', 0) if snapshot.get('session_attempts', 0) else None,
+                    'native_attempts_this_session': snapshot.get('session_attempts', 0),
+                    'cpu_keys_per_second': cpu_attempts()/max(.001, elapsed_this_run),
+                    'monotonic': now})
+                last_telemetry = now
 
             if now - last_status >= config.status_interval_seconds:
                 attempts_run = cpu_attempts()
@@ -700,6 +748,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 if save(attempts_before + cpu_attempts(), elapsed_before + elapsed_this_run):
                     changed = False
                 last_checkpoint = now
+
+            if (config.gpu.backend == "metal" and engine is not None
+                    and not shutdown_requested and not engine.thread.is_alive()):
+                raise RuntimeError("Metal backend exited; inspect the error above and run ./install.sh")
 
             if now - last_health >= config.worker_health_interval_seconds:
                 for index, process in enumerate(workers):
@@ -744,6 +796,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 break
             if message.get("type") == "keygen_result":
                 accept_backend_result(message)
+            elif config.gpu.backend == "metal" and message.get("type") in ("keygen_disabled", "keygen_error"):
+                print(f"Metal error: {message.get('message')}", file=sys.stderr)
+                exit_code = 1
+
+        while True:
+            try:
+                seed, public_key_hex, analysis, found_timestamp = result_queue.get_nowait()
+            except queue.Empty:
+                break
+            accept(make_cpu_record(seed, public_key_hex, analysis, float(found_timestamp),
+                                   attempts_before + cpu_attempts()), time.monotonic())
 
         attempts_run = cpu_attempts()
         elapsed_run = time.monotonic() - start_monotonic

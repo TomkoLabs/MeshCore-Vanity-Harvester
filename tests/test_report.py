@@ -91,7 +91,7 @@ class BackendStatusTests(unittest.TestCase):
 
     def test_gpu_build_reports_both_engines(self):
         with mock.patch("meshcore_vanity.engine_gpu.gpu_name", return_value="NVIDIA GeForce RTX 3080"):
-            status = describe_backend(GpuConfig(), Path("/tmp/mc-keygen"), {"gpu": True})
+            status = describe_backend(GpuConfig(backend="cuda", ), Path("/tmp/mc-keygen"), {"gpu": True})
         self.assertTrue(status.active)
         self.assertEqual(status.mode, "gpu")
         self.assertIn("CPU + GPU", status.headline)
@@ -108,7 +108,7 @@ class BackendStatusTests(unittest.TestCase):
         refuses it, and disable itself after three campaign failures.
         """
         with mock.patch("meshcore_vanity.engine_gpu.gpu_name", return_value=None):
-            status = describe_backend(GpuConfig(), Path("/tmp/mc-keygen"), {"gpu": True})
+            status = describe_backend(GpuConfig(backend="cuda", ), Path("/tmp/mc-keygen"), {"gpu": True})
         self.assertEqual(status.mode, "cpu")
         self.assertNotIn("CPU + GPU", status.headline)
         self.assertIn("no GPU detected", status.headline)
@@ -118,13 +118,13 @@ class BackendStatusTests(unittest.TestCase):
         for name, expected in (("NVIDIA GeForce RTX 3080", "an NVIDIA GeForce RTX 3080"),
                                ("A100", "an NVIDIA A100")):
             with mock.patch("meshcore_vanity.engine_gpu.gpu_name", return_value=name):
-                status = describe_backend(GpuConfig(), Path("/tmp/mc-keygen"), {"gpu": True})
+                status = describe_backend(GpuConfig(backend="cuda", ), Path("/tmp/mc-keygen"), {"gpu": True})
             self.assertIn(expected, status.headline)
             self.assertNotIn("NVIDIA NVIDIA", status.headline)
 
     def test_cpu_build_with_a_gpu_present_says_how_to_fix_it(self):
         with mock.patch("meshcore_vanity.engine_gpu.gpu_name", return_value="NVIDIA GeForce RTX 3080"):
-            status = describe_backend(GpuConfig(), Path("/tmp/mc-keygen"), {"gpu": False})
+            status = describe_backend(GpuConfig(backend="cuda", ), Path("/tmp/mc-keygen"), {"gpu": False})
         self.assertTrue(status.active)
         self.assertEqual(status.mode, "cpu")
         self.assertIn("GPU kernel is not compiled in", status.headline)
@@ -132,21 +132,21 @@ class BackendStatusTests(unittest.TestCase):
 
     def test_missing_binary_with_a_gpu_present_points_at_the_installer(self):
         with mock.patch("meshcore_vanity.engine_gpu.gpu_name", return_value="NVIDIA GeForce RTX 3080"):
-            status = describe_backend(GpuConfig(), None, None)
+            status = describe_backend(GpuConfig(backend="cuda", ), None, None)
         self.assertFalse(status.active)
         self.assertIn("not built", status.headline)
         self.assertIn("install.sh", status.remedy or "")
 
     def test_no_gpu_hardware_is_stated_plainly_without_nagging(self):
         with mock.patch("meshcore_vanity.engine_gpu.gpu_name", return_value=None):
-            status = describe_backend(GpuConfig(), None, None)
+            status = describe_backend(GpuConfig(backend="cuda", ), None, None)
         self.assertFalse(status.active)
         self.assertIn("CPU only", status.headline)
         self.assertIsNone(status.remedy)
 
     def test_explicit_opt_out_is_reported_as_such(self):
         with mock.patch("meshcore_vanity.engine_gpu.gpu_name", return_value=None):
-            status = describe_backend(GpuConfig(enabled=False), None, None)
+            status = describe_backend(GpuConfig(backend="cuda", enabled=False), None, None)
         self.assertFalse(status.active)
         self.assertIn("--no-gpu", status.headline)
 
@@ -154,7 +154,7 @@ class BackendStatusTests(unittest.TestCase):
 class EngineBlockTests(unittest.TestCase):
     def test_block_names_both_engines_when_the_gpu_is_live(self):
         with mock.patch("meshcore_vanity.engine_gpu.gpu_name", return_value="NVIDIA GeForce RTX 3080"):
-            status = describe_backend(GpuConfig(), Path("/tmp/mc-keygen"), {"gpu": True})
+            status = describe_backend(GpuConfig(backend="cuda", ), Path("/tmp/mc-keygen"), {"gpu": True})
         text = "\n".join(engine_block(PLAIN, 12, 16, status, 1418))
         self.assertIn("12 workers of 16 logical CPUs", text)
         self.assertIn("1,418 exact prefixes", text)
@@ -162,7 +162,7 @@ class EngineBlockTests(unittest.TestCase):
 
     def test_block_says_mc_keygen_is_not_running_when_it_is_not(self):
         with mock.patch("meshcore_vanity.engine_gpu.gpu_name", return_value=None):
-            status = describe_backend(GpuConfig(), None, None)
+            status = describe_backend(GpuConfig(backend="cuda", ), None, None)
         text = "\n".join(engine_block(PLAIN, 4, 4, status, 0))
         self.assertIn("not running", text)
 

@@ -27,6 +27,16 @@ fi
 # shellcheck disable=SC1091
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 
+# Python also enforces this policy for direct module/console-script invocation.
+case "$(uname -s)" in
+  Darwin)
+    if [ "$(uname -m)" != "arm64" ]; then
+      echo "macOS requires native Apple Silicon; exit Rosetta and rerun ./install.sh." >&2
+      exit 1
+    fi
+    ;;
+esac
+
 # Run the module from this checkout, not a console script that an old editable
 # environment may still point at in an adjacent or renamed checkout.
 cd "$PROJECT_DIR"

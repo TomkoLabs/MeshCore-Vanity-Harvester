@@ -13,13 +13,14 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "MeshCore Vanity Harvester contributors" }]
-dependencies = ["cryptography>=41.0"]
+dependencies = ["cryptography>=41.0", "psutil>=5.9,<8"]
 keywords = ["meshcore", "ed25519", "vanity", "cuda", "hexspeak"]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Environment :: Console",
   "License :: OSI Approved :: MIT License",
   "Operating System :: POSIX :: Linux",
+  "Operating System :: MacOS :: MacOS X",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
@@ -28,6 +29,7 @@ classifiers = [
 ]
 
 [project.scripts]
+meshcore = "meshcore_vanity.service:main"
 meshcore-vanity-harvester = "meshcore_vanity.cli:main"
 
 [tool.setuptools]

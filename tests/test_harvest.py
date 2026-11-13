@@ -246,6 +246,7 @@ class HarvestProtocolTests(unittest.TestCase):
         self.engine.lock = threading.Lock()
         self.engine.progress = default_progress(config.gpu)
         self.engine.cutoff_score = 0
+        self.engine.session_attempts = 0
 
     def tearDown(self):
         self.directory.cleanup()
@@ -257,6 +258,7 @@ class HarvestProtocolTests(unittest.TestCase):
         self.engine._harvest_event({"type": "done", "attempts": 20000,
             "elapsed_secs": 4.0, "replayed_attempts": 200}, previous, 28_000_000)
         self.assertEqual(self.engine.progress["harvest_attempts_total"], 20000)
+        self.assertEqual(self.engine.session_attempts, 20000)
         self.assertEqual(self.engine.progress["harvest_replayed_attempts_total"], 200)
 
     def test_bad_stats_and_event_shapes_are_rejected(self):

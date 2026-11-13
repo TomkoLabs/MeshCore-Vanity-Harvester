@@ -9,8 +9,8 @@ commit `62ed67f`, dual-licensed MIT or Apache-2.0. `LICENSE-MIT` and
 It was a vendored subtree of that repository. It is now maintained here, so
 that it can be reduced to what this project actually needs and improved
 alongside it. Upstream remains the reference for anything not kept below, and
-is the right place to look for a Metal backend, an interactive progress
-display, or the benchmarking harness.
+is the reference for the restored Metal backend, interactive progress display
+and original benchmarking harness.
 
 ## What was kept, unchanged in substance
 
@@ -30,7 +30,7 @@ display, or the benchmarking harness.
 | `build.rs` and the `vergen-gix` build dependency | Stamped a Git version string nothing ever read, and pulled roughly 94 crates — the entire gitoxide stack — into every build. |
 | `src/bench.rs`, `benches/`, the `bench` subcommand, `criterion`, `chrono` | A benchmarking harness for tuning the kernel. Useful upstream; dead weight here. |
 | The `ratatui` progress display, `crossterm`, `sysinfo` | An interactive terminal UI. This binary is driven by the harvester and never seen by a person, so progress is now a plain line on stderr. About 17 crates. |
-| The Metal backend and `metal/` kernels | macOS-only. This project targets Debian. Upstream still has it. |
+| The Metal backend and `metal/` kernels (initially removed) | Restored for the Apple Silicon candidate below. |
 
 Together that removed about 111 of 348 crates from the dependency graph.
 
@@ -63,3 +63,19 @@ Together that removed about 111 of 348 crates from the dependency graph.
 Upstream fixes can still be taken by hand. Compare against
 `https://github.com/samschlegel/mc-keygen` and apply what is relevant to the
 files listed as kept — `cuda/vanity_kernel.cu` above all.
+
+## 2026-09-28: Apple Silicon candidate (hardware acceptance pending)
+
+Restored `metal/vanity_kernel.metal` unchanged from upstream commit
+`62ed67f94b061cf2eddca1403ef1004f3a2a148c`. Its existing third-party notices still
+apply (`cuda/THIRD-PARTY-NOTICES`). Restored `src/metal_gpu.rs` from that revision,
+adding command-completion checks, autorelease pools, shared harvest compilation
+and removing scalar diagnostics. Added `src/metal_harvest.rs` and
+`metal/harvest_kernel.metal` by adapting this project's CUDA harvesting path:
+independent random starts, one result per chain, exact counts, overflow replay,
+mandatory device/host checks and the same JSON Lines protocol. The shared
+screening header adds Metal address spaces without changing the CUDA policy.
+
+Optional Apple-only metal/objc dependencies are in Cargo.toml/Cargo.lock.
+`backend-info` identifies the compiled backend. Native Metal search is GPU-only;
+Linux defaults are unchanged. See `../docs/apple-silicon.md` for acceptance.

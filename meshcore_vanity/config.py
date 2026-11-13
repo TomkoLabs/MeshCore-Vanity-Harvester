@@ -15,6 +15,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Optional, Sequence, Tuple
 
+from .platforms import backend_platform
+
 PUBLIC_KEY_HEX_LENGTH = 64
 REPEATER_ID_HEX_LENGTH = 6
 
@@ -174,6 +176,7 @@ class GpuConfig:
     """Native prefix harvesting and optional legacy campaign settings."""
 
     enabled: bool = True
+    backend: str = field(default_factory=backend_platform)
     broad_harvest: bool = True
     harvest_minimum_bits: float = 28.0
     run_startup_self_test: bool = True
@@ -260,7 +263,10 @@ class Config:
         node_id: Optional[str] = None,
     ) -> "Config":
         directory = data_directory or default_data_directory()
+        backend = backend_platform()
         cpu = CpuConfig(requested_workers=cpu_workers or 0).resolved()
+        if backend == "metal":
+            cpu = replace(cpu, pin_workers=False)
         return cls(
             paths=Paths.for_directory(directory),
             cpu=cpu,

@@ -29,6 +29,7 @@ older output and migrate it.
 from __future__ import annotations
 
 import subprocess
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -42,9 +43,34 @@ SCORE_VERSION = 11
 STATE_FORMAT_VERSION = 8
 
 
+def source_revision(root=None) -> Optional[str]:
+    """Exact checkout commit, or validated-format metadata from a source export.
+
+    Archive provenance is established by its checksum at installation. Do not
+    accidentally attribute an unpacked archive to a containing Git repository.
+    """
+    root = Path(root or Path(__file__).resolve().parent.parent).resolve()
+    if (root / '.git').exists():
+        try:
+            value = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'],
+                                            text=True, stderr=subprocess.DEVNULL, timeout=2).strip()
+            if re.fullmatch(r'[0-9a-f]{40}', value):
+                return value
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        value = (root / 'SOURCE_REVISION').read_text().strip()
+        return value if re.fullmatch(r'[0-9a-f]{40}', value) else None
+    except OSError:
+        return None
+
+
 def project_revision() -> Optional[str]:
     """Short Git description of this checkout, or None outside a repository."""
     root = Path(__file__).resolve().parent.parent
+    if not (root / '.git').exists():
+        value = source_revision(root)
+        return value[:12] if value else None
     try:
         completed = subprocess.run(
             ["git", "-C", str(root), "describe", "--always", "--dirty", "--tags"],

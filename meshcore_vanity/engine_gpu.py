@@ -27,6 +27,7 @@ import queue
 import selectors
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -189,6 +190,8 @@ def find_binary(config: GpuConfig, allow_build: bool = True) -> Optional[Path]:
     for path in candidate_binary_paths(config):
         if path.is_file() and os.access(path, os.X_OK):
             return path
+    if config.backend == "metal":
+        return None  # Installation must build and verify Metal explicitly.
     source = PROJECT_DIRECTORY / config.source_directory_name
     cargo = shutil.which("cargo")
     if allow_build and config.auto_build_if_source_present and cargo and (source / "Cargo.toml").is_file():
@@ -236,17 +239,32 @@ def describe_device(device: Optional[str]) -> str:
     return device if device.upper().startswith("NVIDIA") else f"NVIDIA {device}"
 
 
+def probe_environment():
+    """Preserve Linux probe/verification behavior; strip CUDA settings on Mac."""
+    from .platforms import metal_host
+    return subprocess_environment(GpuConfig()) if metal_host() else None
+
+
 def detect_capabilities(binary: Path) -> Dict[str, bool]:
     """A CPU-only build rejects --gpu-only outright; adapt instead of failing."""
     try:
         completed = subprocess.run(
-            [str(binary), "--help"],
+            [str(binary), "--help"], env=probe_environment(),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30, check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         return {"gpu": False, "verify": False, "threads": False, "verify_pairs": False, "harvest": False}
     text = completed.stdout or ""
+    metal = False
+    if "backend-info" in text:
+        try:
+            identity = subprocess.run([str(binary), "backend-info"], capture_output=True,
+                                      text=True, timeout=10, check=False, env=probe_environment())
+            metal = identity.returncode == 0 and identity.stdout.strip() == "metal"
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     return {
+        "metal": metal,
         "gpu": "--gpu-only" in text,
         "verify": "--verify" in text,
         "threads": "--threads" in text,
@@ -281,6 +299,15 @@ def describe_backend(
     told people their GPU was in use when the machine had none — and, worse,
     led the engine to pass ``--gpu-only`` to a binary that would refuse it.
     """
+    if config.backend == "metal":
+        ready = bool(config.enabled and binary and capabilities and capabilities.get("metal")
+                     and capabilities.get("gpu") and capabilities.get("verify")
+                     and (not config.broad_harvest or capabilities.get("harvest")))
+        return BackendStatus(ready, "gpu" if ready else "off",
+                             "Metal GPU + CPU discovery" if ready else "Metal backend unavailable",
+                             "Metal prefix search with independent CPU key verification and generic CPU discovery.",
+                             None if ready else "Run ./install.sh with native Apple Silicon Python and Rust.",
+                             harvesting=bool(ready and config.broad_harvest))
     if not device_probed:
         device = gpu_name()
 
@@ -382,6 +409,7 @@ def verify_pairs(binary: Path, pairs: Sequence[Tuple[str, str]]) -> Set[Tuple[st
             [str(binary), VERIFY_PAIRS_COMMAND],
             input=request, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, timeout=VERIFY_PAIRS_TIMEOUT_SECONDS, check=False,
+            env=probe_environment(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return set()
@@ -422,6 +450,9 @@ def make_pair_verifier(binary: Optional[Path]):
 
 def subprocess_environment(config: GpuConfig) -> Dict[str, str]:
     environment = os.environ.copy()
+    if config.backend == "metal":
+        return {key: value for key, value in environment.items()
+                if not key.startswith(("CUDA_", "NVIDIA_", "CUDARC_"))}
     if config.device_index:
         environment["CUDA_VISIBLE_DEVICES"] = config.device_index
     if config.cuda_module_loading:
@@ -430,7 +461,7 @@ def subprocess_environment(config: GpuConfig) -> Dict[str, str]:
 
 
 def build_command(binary: Path, args: Sequence[str], cpu_ids: Sequence[int]) -> List[str]:
-    taskset = shutil.which("taskset")
+    taskset = shutil.which("taskset") if sys.platform.startswith("linux") else None
     if taskset and cpu_ids:
         cpu_list = ",".join(str(cpu_id) for cpu_id in cpu_ids)
         return [taskset, "-c", cpu_list, str(binary), *args]
@@ -710,7 +741,7 @@ class KeygenEngine:
         self.capabilities = detect_capabilities(binary)
         # Probed once: a GPU does not appear or vanish mid-run, and asking
         # nvidia-smi repeatedly would be a subprocess per status line.
-        self.device = gpu_name()
+        self.device = "Apple Metal" if self.gpu.backend == "metal" else gpu_name()
         self.stop_event = threading.Event()
         self.lock = threading.Lock()
         self.progress = load_progress(config, set(self.targets_by_prefix))
@@ -718,6 +749,7 @@ class KeygenEngine:
         self.active_campaign: Tuple[str, ...] = ()
         self.active_started: Optional[float] = None
         self.cutoff_score = 0
+        self.session_attempts = 0
         self.thread = threading.Thread(target=self._run, name="meshcore-keygen", daemon=True)
 
     # -- lifecycle ----------------------------------------------------------
@@ -759,6 +791,7 @@ class KeygenEngine:
             snapshot["active_campaign"] = self.active_campaign
             snapshot["active_started"] = self.active_started
             snapshot["alive"] = self.thread.is_alive()
+            snapshot["session_attempts"] = self.session_attempts
         return snapshot
 
     def set_cutoff(self, cutoff_score: int) -> None:
@@ -774,6 +807,8 @@ class KeygenEngine:
     @property
     def mode(self) -> str:
         """What this backend is really doing, not what it was built to do."""
+        if self.gpu.backend == "metal":
+            return "gpu" if self.capabilities.get("metal") else "off"
         return "gpu" if self.capabilities.get("gpu") and self.device else "cpu"
 
     @property
@@ -786,6 +821,10 @@ class KeygenEngine:
                                 self.device, device_probed=True)
 
     def _mode_arguments(self) -> List[str]:
+        if self.gpu.backend == "metal":
+            if self.mode != "gpu":
+                raise RuntimeError("Metal backend required; run ./install.sh")
+            return ["--gpu-only"]
         # Only claim the GPU when there is one. Asking a CUDA build for
         # --gpu-only on a machine with no device makes it exit immediately,
         # which reads as three campaign failures and disables the backend.
@@ -799,7 +838,7 @@ class KeygenEngine:
 
     @property
     def gpu_host_cpu_ids(self):
-        return self.config.cpu.gpu_host_cpu_ids
+        return () if self.gpu.backend == "metal" else self.config.cpu.gpu_host_cpu_ids
 
     # -- verification -------------------------------------------------------
 
@@ -903,6 +942,7 @@ class KeygenEngine:
                 raise ValueError("invalid or decreasing harvest statistics")
             with self.lock:
                 self.progress["harvest_attempts_total"] += attempts - previous[0]
+                self.session_attempts += attempts - previous[0]
                 self.progress["harvest_replayed_attempts_total"] += replayed - previous[2]
                 window = elapsed - previous[1]
                 if window > 0:

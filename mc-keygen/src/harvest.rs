@@ -70,7 +70,7 @@ pub fn random_chain_start() -> [u8; 32] {
     }
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(feature = "gpu")]
 pub(crate) fn fill_chain_starts(starts: &mut [u8]) {
     assert_eq!(starts.len() % 32, 0);
     OsRng.fill_bytes(starts);

@@ -10,6 +10,7 @@ otherwise silently disagree with its parent about the configuration in force.
 from __future__ import annotations
 
 import os
+import multiprocessing as mp
 import queue
 import signal
 import time
@@ -45,14 +46,14 @@ def worker_main(
     if nice_increment:
         try:
             os.nice(nice_increment)
-        except OSError:
+        except (AttributeError, OSError):
             pass
 
     worker_cpu_ids = list(settings.get("worker_cpu_ids") or [])
     if settings.get("pin_workers") and worker_cpu_ids:
         try:
             os.sched_setaffinity(0, {worker_cpu_ids[worker_index % len(worker_cpu_ids)]})
-        except OSError:
+        except (AttributeError, OSError):
             pass
 
     seed_batch = int(settings.get("random_seed_batch", 512))
@@ -65,6 +66,9 @@ def worker_main(
 
     try:
         while not stop_event.is_set():
+            parent = mp.parent_process()
+            if parent is not None and not parent.is_alive():
+                break
             random_block = os.urandom(32 * seed_batch)
             for offset in range(0, len(random_block), 32):
                 if stop_event.is_set():

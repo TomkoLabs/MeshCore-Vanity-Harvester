@@ -1,20 +1,29 @@
 // Screening ABI v2: visible six-character ID, then anchored patterns only.
 // Also compiled as C/C++ for host screening and differential tests.
-#if defined(__CUDACC__)
+#if defined(__METAL_VERSION__)
+#define MC_FILTER static inline
+#define MC_KEY thread
+#define MC_POLICY device
+#elif defined(__CUDACC__)
 #define MC_FILTER __device__ __forceinline__
 #else
 #define MC_FILTER static inline
 #endif
 
-MC_FILTER unsigned int harvest_nibble(const unsigned char *key, int index) {
+#ifndef MC_KEY
+#define MC_KEY
+#define MC_POLICY
+#endif
+
+MC_FILTER unsigned int harvest_nibble(MC_KEY const unsigned char *key, int index) {
     return (key[index / 2] >> ((index & 1) ? 0 : 4)) & 15;
 }
 
 // Reads only bytes 0..2: safe before computing the compressed point's sign.
 // Low run thresholds also exercise this same path in the device self-test.
-MC_FILTER int harvest_visible_id(const unsigned char *key,
-                                const unsigned int *p,
-                                const unsigned int *trie) {
+MC_FILTER int harvest_visible_id(MC_KEY const unsigned char *key,
+                                MC_POLICY const unsigned int *p,
+                                MC_POLICY const unsigned int *trie) {
     if (key[0] == 0 || key[0] == 255) return 0;
     unsigned int n[6];
     for (int i = 0; i < 6; ++i) n[i] = harvest_nibble(key, i);
@@ -41,9 +50,9 @@ MC_FILTER int harvest_visible_id(const unsigned char *key,
     return 1; // first six characters of a longer catalog word/preference
 }
 
-MC_FILTER int harvest_candidate(const unsigned char *key,
-                                const unsigned int *p,
-                                const unsigned int *trie) {
+MC_FILTER int harvest_candidate(MC_KEY const unsigned char *key,
+                                MC_POLICY const unsigned int *p,
+                                MC_POLICY const unsigned int *trie) {
     if (!harvest_visible_id(key, p, trie)) return 0;
     unsigned char n[64];
     for (int i = 0; i < 64; ++i) n[i] = (unsigned char)harvest_nibble(key, i);
