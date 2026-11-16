@@ -12,6 +12,8 @@ import urllib.request
 
 import psutil
 
+from .gpu_policy import GPUActivity, validate_policy
+
 
 def command(args):
     return subprocess.check_output(args, timeout=1.5, stderr=subprocess.DEVNULL)
@@ -102,18 +104,31 @@ class SustainedCPU:
 class Resources:
     def __init__(self, config, owned):
         self.config, self.owned = config, owned
+        self.workstation = validate_policy(config) == 'workstation'
         self.previous_cpu, self.previous_gpu = {}, {}
         self.previous_time = time.monotonic()
         self.sequence = 0
         self.last_input = None
+        self.gpu_activity = GPUActivity(config)
         self.cpu_gate = SustainedCPU(config.get("cpu_busy_cores", 4.0), config.get("cpu_busy_seconds", 10.0))
 
     def __call__(self):
+        previous_trigger = self.gpu_activity.last_trigger
+        try:
+            return self.sample()
+        except Exception:
+            # Failed observations cannot publish a new GPU trigger.
+            self.gpu_activity.invalidate()
+            self.gpu_activity.last_trigger = previous_trigger
+            raise
+
+    def sample(self):
         now = time.monotonic()
         elapsed = max(.01, now-self.previous_time)
         self.previous_time = now
         owned = self.owned()
         busy = []
+        gpu_activity = desktop_lock = None
         cpus, external = {}, 0.
         for process in psutil.process_iter(['pid', 'create_time', 'cpu_times', 'name']):
             try:
@@ -154,6 +169,7 @@ class Resources:
             self.previous_gpu = clients
         elif gpu == 'cuda':
             raw = command(['nvidia-smi', '--query-compute-apps=pid,process_name', '--format=csv,noheader']).decode()
+            external_cuda = []
             for line in raw.splitlines():
                 if not line.strip():
                     continue
@@ -161,17 +177,28 @@ class Resources:
                 pid = int(pid_text)
                 if pid in owned or pid in self.owned():
                     continue
-                # Only explicitly monitored serving processes may remain cached.
-                if not any(re.search(pattern, name.strip()) for pattern in self.config.get('cached_gpu_process_patterns', [])):
+                cached = any(re.search(pattern, name.strip()) for pattern in self.config.get('cached_gpu_process_patterns', []))
+                external_cuda.append(dict(pid=pid, name=name.strip(), configured_cached=cached,
+                                          blocking=not self.workstation and not cached))
+                # Workstation shares the card; configured priority sources are
+                # still independently enforced by their required samplers.
+                if not self.workstation and not cached:
                     busy.append(f'external CUDA process {pid}')
             # Dedicated VRAM, where available. GB10 unified memory reports N/A.
             raw = command(['nvidia-smi', '--query-gpu=memory.free,utilization.gpu', '--format=csv,noheader,nounits']).decode()
+            utilizations = []
+            guard_applies = len(owned) <= 1
             for line in raw.splitlines():
                 free, utilization = [x.strip() for x in line.split(',')]
                 if free.isdigit() and int(free) < self.config.get('min_vram_mib', 512):
                     busy.append('insufficient free VRAM')
-                if len(owned) <= 1 and utilization.isdigit() and int(utilization) > 15:
-                    busy.append('external GPU utilization')
+                if utilization.isdigit():
+                    utilizations.append(int(utilization))
+            gpu_activity, trip = self.gpu_activity.update(
+                max(utilizations) if utilizations else None, time.monotonic(), time.time(), guard_applies)
+            gpu_activity['external_cuda_processes'] = external_cuda
+            if trip:
+                busy.append('external GPU utilization')
         elif gpu != 'none':
             raise ValueError('unknown GPU monitor')
         desktop = self.config.get('desktop', 'unused')
@@ -185,18 +212,32 @@ class Resources:
                 busy.append('desktop input')
             self.last_input = idle
         elif desktop == 'logind':
-            # loginctl's timestamp is based on CLOCK_MONOTONIC; a busy session
-            # is always blocking. Session creation/removal changes the token.
+            # Locked graphical sessions can retain IdleHint=no. Only an explicit
+            # lock overrides that hint; lock transitions also reset the timer.
+            lock_observed = time.monotonic()
             raw = command(['loginctl', 'list-sessions', '--no-legend', '--no-pager']).decode()
-            sessions = []
+            sessions, lock_sessions = [], []
+            unverified_session = False
             for line in raw.splitlines():
                 sid = line.split()[0]
-                props = command(['loginctl', 'show-session', sid, '-p', 'Type', '-p', 'IdleHint', '-p', 'IdleSinceHintMonotonic']).decode()
+                props = command(['loginctl', 'show-session', sid, '-p', 'Type', '-p', 'IdleHint', '-p', 'IdleSinceHintMonotonic', '-p', 'LockedHint', *(['-p', 'Remote'] if self.workstation else [])]).decode()
                 values = dict(x.split('=', 1) for x in props.splitlines() if '=' in x)
+                if self.workstation and values.get('Remote') == 'yes':
+                    continue
+                if self.workstation and not values.get('Type'):
+                    unverified_session = True
                 if values.get('Type') in ('x11', 'wayland'):
-                    if values.get('IdleHint') != 'yes':
+                    lock_sessions.append(dict(id=sid, type=values['Type'], locked=values.get('LockedHint'), remote=values.get('Remote')))
+                    if not self.workstation and values.get('LockedHint') != 'yes' and values.get('IdleHint') != 'yes':
                         busy.append('desktop session active')
-                    sessions.append((sid, values.get('IdleSinceHintMonotonic')))
+                    sessions.append((sid, values.get('IdleSinceHintMonotonic'), values.get('LockedHint'), *([values.get('Remote')] if self.workstation else [])))
+            if self.workstation:
+                confirmed = bool(lock_sessions) and not unverified_session and all(
+                    s['locked'] == 'yes' and s['remote'] == 'no' for s in lock_sessions)
+                desktop_lock = dict(required=True, confirmed=confirmed, observed_monotonic=lock_observed,
+                                    sessions=lock_sessions, unverified_session=unverified_session)
+                if not confirmed:
+                    busy.append('all local graphical sessions must be confirmed locked')
             if self.last_input is not None and sessions != self.last_input:
                 busy.append('desktop session changed')
             self.last_input = sessions
@@ -204,7 +245,7 @@ class Resources:
             raise ValueError('unknown desktop monitor')
         if busy:
             self.sequence += 1
-        return dict(token=self.sequence, busy=busy, available_memory_gib=round(available/1024**3, 1),
+        return dict(token=self.sequence, busy=busy, startup_hold=[], gpu_activity=gpu_activity, desktop_lock=desktop_lock, available_memory_gib=round(available/1024**3, 1),
                     external_cpu_cores=round(external, 2))
 
 

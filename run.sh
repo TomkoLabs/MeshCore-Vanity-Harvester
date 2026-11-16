@@ -2,8 +2,8 @@
 #
 # Start the harvester. Run ./install.sh first if you have not already.
 # Any arguments are passed straight through, for example:
-#   ./run.sh --node-id kraken
-#   ./run.sh --merge /secure/incoming/gx10-leaderboards_private.json
+#   ./run.sh --node-id node_a
+#   ./run.sh --merge /secure/incoming/node_b-leaderboards_private.json
 #
 set -euo pipefail
 

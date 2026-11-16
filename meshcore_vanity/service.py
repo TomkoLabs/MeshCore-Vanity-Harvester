@@ -10,11 +10,14 @@ import re
 import shlex
 import subprocess
 import sys
+import stat
+import tempfile
 import time
 import psutil
 
 from . import source_revision
 from .activity import atomic_json
+from .gpu_policy import policy_info, policy_mode, validate_policy
 from .controller import ROOT, config_path, load_config, read_intent, write_intent
 
 UNIT = 'meshcore-vanity-harvester'
@@ -202,10 +205,68 @@ def locations(config, path):
                 key_file=str(data/PRIVATE_KEY_MAP_FILENAME))
 
 
+
+def gpu_policy_status(config, status, alive):
+    """Keep the controller's applied policy distinct from the editable config."""
+    saved = policy_mode(config['resources'])
+    value = dict(status.get('gpu_activity') or policy_info(dict(config['resources'], gpu_activity_policy='strict')))
+    value['effective_mode'] = value['effective_mode'] if alive else None
+    value.update(saved_mode=saved, pending_apply=value['effective_mode'] != saved)
+    return value
+
+
+def set_gpu_policy(path, mode, config):
+    validate_policy(dict(config['resources'], gpu_activity_policy=mode))
+    path = path.expanduser().resolve()
+    original = path.read_bytes()
+    metadata = path.stat()
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid():
+        raise ValueError('host configuration must be a regular file owned by this account')
+    raw = json.loads(original)
+    if policy_mode(raw.get('resources', {})) != mode:
+        raw.setdefault('resources', dict(config['resources']))['gpu_activity_policy'] = mode
+        # Reuse the private atomic writer, then apply the ORIGINAL mode/group
+        # before the final replacement. No intent or unrelated settings are changed.
+        fd, name = tempfile.mkstemp(prefix=path.name+'.', suffix='.tmp', dir=path.parent)
+        os.close(fd)
+        temporary = Path(name)
+        try:
+            atomic_json(temporary, raw)
+            if temporary.stat().st_gid != metadata.st_gid:
+                os.chown(temporary, -1, metadata.st_gid)
+            os.chmod(temporary, stat.S_IMODE(metadata.st_mode))
+            current = path.stat()
+            identity = lambda st: (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns)
+            if identity(current) != identity(metadata) or path.read_bytes() != original:
+                raise ValueError('host configuration changed concurrently; retry the command')
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+    control = Path(config['control_dir'])
+    alive = service_alive(control)
+    try:
+        status = json.loads((control/'controller.json').read_text()) if alive else {}
+    except (OSError, ValueError):
+        status, alive = {}, False
+    updated = dict(config, resources=dict(config['resources'], gpu_activity_policy=mode))
+    state = gpu_policy_status(updated, status, alive)
+    print('Saved GPU activity policy: '+mode+'. Effective: '+(state['effective_mode'] or 'none (controller stopped)')+'.')
+    if not state['applicable']:
+        print('Aggregate NVIDIA GPU policy does not apply to this host; Metal/CPU behavior is unchanged.')
+    if state['pending_apply']:
+        print('Apply the saved mode with: meshcore restart'+(' (starts the stopped controller)' if not alive else ''))
+    else:
+        print('The requested mode is already effective; no restart is needed.')
+    print('Search intent and controller availability were not changed.')
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='meshcore', description='Manage idle-only MeshCore harvesting.',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Everyday commands:
+  help / --help       Show this complete command list; works with controller stopped
+  set strict          Save immediate aggregate NVIDIA GPU activity blocking (default)
+  set workstation     Save locked Linux/NVIDIA sharing policy; restart to apply
   top [N]             Show saved public results (default: 20); never starts searching
   locate [selector]   Show paths/revision; selectors: app, config, data, control, key-file
   start / stop        Enable idle-only search / pause search persistently
@@ -221,17 +282,24 @@ def main(argv=None):
 Waiting with a countdown is healthy. Start never bypasses the idle window.
 Find your data: cd "$(meshcore locate data)"
 Only native system-service changes may request sudo.""")
-    parser.add_argument('action', choices=['top','locate','service','start','stop','restart','status','logs','foreground','prepare-service'])
-    parser.add_argument('argument', nargs='?', help='top count, locate selector, or service action')
+    parser.add_argument('action', choices=['help','set','top','locate','service','start','stop','restart','status','logs','foreground','prepare-service'])
+    parser.add_argument('argument', nargs='?', help='policy mode, top count, locate selector, or service action')
     parser.add_argument('-f', '--follow', action='store_true', help='follow logs')
     parser.add_argument('--config', type=Path, default=config_path(), help='host configuration path')
     args = parser.parse_args(argv)
-    if args.argument and args.action not in ('top','locate','service'):
+    if args.argument and args.action not in ('set','top','locate','service'):
         parser.error('this command does not accept an extra argument')
+    if args.action == 'help':
+        parser.print_help()
+        return 0
     try:
         config = load_config(args.config)
         control = Path(config['control_dir']).expanduser()
-        if args.action == 'top':
+        if args.action == 'set':
+            if args.argument not in ('strict', 'workstation'):
+                raise ValueError('set requires strict or workstation')
+            set_gpu_policy(args.config, args.argument, config)
+        elif args.action == 'top':
             count = int(args.argument or 20)
             if count < 1:
                 raise ValueError('top count must be positive')
@@ -282,6 +350,7 @@ Only native system-service changes may request sudo.""")
             if info['installed'] and not info['running']:
                 alive = False
             status['service_health'] = 'running' if alive else 'unavailable/stale'
+            status['gpu_activity'] = gpu_policy_status(config, status, alive)
             status['enabled'] = read_intent(control)['enabled']
             if not alive:
                 status['last_observed_state'] = status['state']

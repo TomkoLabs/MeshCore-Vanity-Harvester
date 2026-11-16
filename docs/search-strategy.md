@@ -97,7 +97,7 @@ For example, accepting any of the **14 allowed leading repeated digits**
 | 13 | 7.4 days | 22.3 days |
 | 14 | 119 days | 357 days |
 
-This is an illustration, **not a benchmark of either Kraken or GX10**. Multiply
+This is an illustration, **not a hardware benchmark**. Multiply
 the times by `500 million / measured keys_per_second` for another sustained
 rate. Hunting only `222…` rather than any allowed digit takes 14 times longer.
 If runs receive only one quarter of search time, multiply wall-clock times by
@@ -124,7 +124,7 @@ harvesting. The optional legacy catalog retains a default ceiling of 16,
 configurable to 62. Neither mode removes the exponential work needed for
 tightly constrained patterns.
 
-## Kraken, GX10 and other hardware
+## Comparing hardware
 
 Compare sustained keys/second using the same score floor:
 
@@ -140,20 +140,10 @@ GPU search can overcount partial launches and is not a valid performance
 baseline for current harvesting. Python scoring and GPU generation are different
 stages; improving one does not multiply the other's throughput.
 
-Local comparison on one pinned Ryzen 7 5800X core, at the same 28-bit floor
-and with two alternating five-second native runs per version:
-
-| Native CPU search | Mean sustained rate |
-|---|---:|
-| Previous all-position filter | 0.588 million keys/s |
-| Visible-ID and anchored-prefix filter | 1.799 million keys/s |
-
-That is about **3.06×** for the native CPU search in this short local test.
-The isolated C screening loop was about 133× faster on the same 100,000 random
-32-byte inputs, but curve arithmetic dominates the rest of the search, so
-that filter-only number is not an end-to-end speedup. These are CPU results,
-not RTX 3080 or GX10 predictions. A longer benchmark on each deployment host
-should determine its sustained rate.
+Measure each destination with matched scoring rules, duration and load. A faster
+screening filter alone does not guarantee a proportional end-to-end speedup:
+curve arithmetic, memory access and scheduling also contribute. Keep measured
+host acceptance and throughput records outside the public source.
 
 The [ASUS GX10](https://www.asus.com/us/networking-iot-servers/desktop-ai-supercomputer/ultra-small-ai-supercomputers/asus-ascent-gx10/)
 uses a GB10 Blackwell GPU and advertises FP4/Tensor Core AI performance. This
@@ -175,7 +165,7 @@ explains why maximum occupancy does not necessarily maximize performance.
 Validation here includes Rust CPU/CUDA builds, native CPU streaming,
 differential filter tests against Python, host execution of the harvest kernel,
 and NVRTC compilation. **No GPU was available for device execution or a
-Kraken/GX10 throughput measurement.** The mandatory runtime self-test must pass
+target-device throughput measurement.** The mandatory runtime self-test must pass
 on the actual GPU before harvesting begins. Compilation and host tests do not
 substitute for device execution.
 

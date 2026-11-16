@@ -274,8 +274,8 @@ def merge_leaderboards(config: Config, style: Style,
     sources: List[Path] = []
     seen = set()
 
-    # In-place aggregation is the convenient default: on Kraken, one command
-    # with GX10's transferred snapshot keeps Kraken's current work as an input.
+    # In-place aggregation includes the destination's current work together
+    # with the transferred snapshot.
     has_destination = destination.is_file() or config.paths.backup(destination).is_file()
     candidates = ([destination] if has_destination else []) + [
         _snapshot_path(source) for source in requested_sources

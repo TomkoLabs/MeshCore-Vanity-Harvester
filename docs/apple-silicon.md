@@ -1,9 +1,7 @@
 # Apple Silicon Metal support
 
-Native build, shader execution, CPU key verification, hybrid discovery and
-service yielding were validated on the M5 Ultra on October 19, 2026. See the
-[service operations and limits](idle-services.md). The historical
-September 28 record below describes the earlier Linux-only candidate checks.
+The tracked Metal backend supports native Apple Silicon builds, hybrid discovery
+and idle service operation. See [service operations and limits](idle-services.md).
 
 ## Install and run
 
@@ -19,8 +17,8 @@ Use a native arm64 terminal, Python and Rust, not Rosetta. One-time prerequisite
   Metal at runtime; no prebuilt metallib or CUDA toolkit is needed.
 - Network access for the first Python and Cargo dependency installation.
 
-For boot services, clone outside protected Documents/Desktop/Downloads. The
-validated layout is `~/.local/share/meshcore/app`, with data in
+For boot services, build in a permanent release directory outside protected
+Documents/Desktop/Downloads, with data in
 `~/.local/state/meshcore`. Then use the same workflow as Linux:
 
 ```bash
@@ -77,18 +75,17 @@ Inspect the board/history and native attempt totals before and after restart.
 Do not modify a running harvester, existing private state or another host.
 
 The benchmark emits JSON statistics only. Divide the final `attempts` by
-`elapsed_secs` for measured candidates/second. Compare with Kraken's observed
-approximately **377 million GPU candidates/second**, but record its workload
-if known: exact prefixes vs policy-v2 filtering, cutoff, batch geometry,
-verification cost and benchmark duration can differ. The Metal benchmark uses
+`elapsed_secs` for measured candidates/second. Compare only matched workloads: exact
+prefixes versus policy-v2 filtering, cutoff, batch geometry, verification cost
+and duration can differ. The Metal benchmark uses
 16,384 independent chains, up to 256 candidates per chain, a 28-bit default
 screening floor, CPU verification of returned pairs and overflow replay.
 Initialization/self-test is outside its timer; replay work is reported
 separately. Do not present an unmatched workload as a hardware-only comparison.
 
 Record device/OS/toolchain, verification results, command lines and measured
-rates here after acceptance. Fix any Mac defects, rerun the checks, then commit
-and push to the feature branch; retain the exact revision with the evidence.
+rates in private deployment records after acceptance. Retain the exact source
+revision with the evidence; do not commit host records or runtime state.
 
 ## Source and maintenance
 
@@ -101,21 +98,5 @@ harvesting protocol. The policy filter is shared, with MSL address-space
 qualifiers; the original CUDA arithmetic is untouched. All source and locked
 dependencies are tracked. There are no install-time source downloads/patches.
 
-## Local validation record (ai-vm, 2026-09-28)
-
-- Python unit/integration suite, including platform modes, zero Mac CPU worker
-  startup, fatal backend errors, installer success/failure paths with stubbed
-  Mac tools, and sequential execution of the Metal kernel as C++.
-- Rust 1.88: CPU and CUDA test suites, and a locked CUDA release build.
-- `cargo check --target aarch64-apple-darwin --features metal --locked` using
-  isolated Clang/Rust cross tools: Rust types and target C filter compiled;
-  **no macOS executable linked, no Apple MSL compilation, no GPU run**.
-- Python self-test, calibration guard, Python syntax compilation, `bash -n`,
-  ShellCheck, diff whitespace checks, and upstream Metal source comparison.
-
-The original CUDA arithmetic remained unchanged. Calibration's unmeasured
-pattern families remain unvalidated as before. M5 installation, shader
-compilation, hardware correctness, shutdown/resume and throughput acceptance
-were still pending at that historical checkpoint. Kraken/GX10 workloads
-were not contacted during that September validation. October acceptance is
-recorded separately above.
+Hardware acceptance must be run on the destination Mac. Compilation and host
+simulation alone do not establish device correctness, yielding or throughput.

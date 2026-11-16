@@ -267,13 +267,13 @@ class PersistenceTests(unittest.TestCase):
 
     def test_checkpoint_records_which_node_did_the_work(self):
         config = Config.create(
-            data_directory=Path(self.directory.name), node_id="kraken")
+            data_directory=Path(self.directory.name), node_id="node_a")
         unique, hall, categories = self._seeded_boards()
         checkpoint(unique, hall, categories, 1234, 5.0, 7, "new", False, config)
         payload = json.loads(config.paths.private_state.read_text(encoding="utf-8"))
-        self.assertEqual(payload["node_id"], "kraken")
+        self.assertEqual(payload["node_id"], "node_a")
         self.assertEqual(
-            payload["compute_sources"]["kraken"],
+            payload["compute_sources"]["node_a"],
             compute_source_stats(1234, 5.0, 7),
         )
 
@@ -364,20 +364,20 @@ class PersistenceTests(unittest.TestCase):
 class ComputeLedgerTests(unittest.TestCase):
     def test_a_session_advances_only_its_own_node(self):
         baseline = {
-            "gx10": compute_source_stats(200, 20.0, 2),
-            "kraken": compute_source_stats(100, 10.0, 1),
+            "node_b": compute_source_stats(200, 20.0, 2),
+            "node_a": compute_source_stats(100, 10.0, 1),
         }
-        advanced = advance_compute_ledger(baseline, "gx10", 50, 5.0, 1)
-        self.assertEqual(advanced["kraken"], baseline["kraken"])
-        self.assertEqual(advanced["gx10"], compute_source_stats(250, 25.0, 3))
+        advanced = advance_compute_ledger(baseline, "node_b", 50, 5.0, 1)
+        self.assertEqual(advanced["node_a"], baseline["node_a"])
+        self.assertEqual(advanced["node_b"], compute_source_stats(250, 25.0, 3))
 
     def test_remerging_a_shared_baseline_does_not_double_count_it(self):
         baseline = {
-            "gx10": compute_source_stats(200, 20.0, 2),
-            "kraken": compute_source_stats(100, 10.0, 1),
+            "node_b": compute_source_stats(200, 20.0, 2),
+            "node_a": compute_source_stats(100, 10.0, 1),
         }
-        gx10_later = advance_compute_ledger(baseline, "gx10", 50, 5.0, 1)
-        merged = merge_compute_ledgers((baseline, gx10_later))
+        node_b_later = advance_compute_ledger(baseline, "node_b", 50, 5.0, 1)
+        merged = merge_compute_ledgers((baseline, node_b_later))
         self.assertEqual(compute_ledger_totals(merged), (350, 35.0, 4))
 
 

@@ -1,7 +1,18 @@
 # Public source copy
 
-Do not copy the development checkout or push its private Git history. Export a
-reviewed commit into a new directory:
+A reviewed main checkout can have clean source files while its Git history still
+contains private development records. Do not publish the repository history or
+copy local build/state files. Clone the private repository only into a private
+working directory, check out the exact reviewed main commit, then export to a
+separate directory that does not exist yet:
+
+```bash
+git clone <private-repository-url> meshcore-private
+cd meshcore-private
+git checkout --detach <reviewed-main-commit>
+```
+
+Export the reviewed source without `.git`:
 
 ```bash
 python3 scripts/export_public.py /tmp/meshcore-public --revision <reviewed-commit>
@@ -11,8 +22,11 @@ The allowlist includes source, tests, locked native dependencies and license
 notices. It excludes host acceptance records, host-specific test harnesses,
 private Git history, runtime data, virtual environments, logs and backups.
 `SOURCE_REVISION` records the exact source commit. Inspect that exported directory
-before copying its contents into your new GitHub repository. This command does
-not publish anything. A later commit needs another review/export.
+before sharing only its contents in a new repository. This command does
+not publish anything. The release review must also compare `git ls-files` with
+the exported file set (excluding generated `SOURCE_REVISION`) to ensure the tracked
+main tree contains no additional private files. A later commit needs another
+review/export. Never copy the private checkout's `.git` into a public repository.
 
 From the clean exported directory:
 

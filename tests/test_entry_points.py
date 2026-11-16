@@ -98,12 +98,12 @@ class LauncherFailureMessageTests(unittest.TestCase):
         )
         python.chmod(0o755)
 
-        result = sh(self.directory / "run.sh", "--node-id", "kraken", cwd=self.directory)
+        result = sh(self.directory / "run.sh", "--node-id", "node_a", cwd=self.directory)
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             result.stdout.splitlines(),
-            ["<-m>", "<meshcore_vanity>", "<--node-id>", "<kraken>"],
+            ["<-m>", "<meshcore_vanity>", "<--node-id>", "<node_a>"],
         )
 
 

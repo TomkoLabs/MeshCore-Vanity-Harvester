@@ -20,6 +20,7 @@ import psutil
 from .activity import atomic_json
 from . import source_revision
 from .idle import IdlePolicy
+from .gpu_policy import policy_info, validate_policy
 from .monitors import Resources, Sampler, inference_sample
 
 LOG = logging.getLogger('meshcore')
@@ -43,6 +44,9 @@ def load_config(path=None):
     value.setdefault('resources', {'gpu': 'metal' if platform.system() == 'Darwin' else ('cuda' if shutil.which('nvidia-smi') else 'none'),
                                    'desktop': 'macos' if platform.system() == 'Darwin' else 'logind'})
     value.setdefault('sources', [])
+    if not isinstance(value['resources'], dict):
+        raise ValueError('resources must be an object')
+    validate_policy(value['resources'])
     if not isinstance(value['idle_seconds'], (int, float)) or not 0 <= value['idle_seconds'] <= 86400:
         raise ValueError('idle_seconds must be between 0 and 86400')
     if not isinstance(value['worker_args'], list) or not all(isinstance(x, str) for x in value['worker_args']):
@@ -205,13 +209,14 @@ def run(config):
     stop = threading.Event()
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, lambda *_: stop.set())
-    policy = IdlePolicy(config['idle_seconds'])
+    policy = IdlePolicy(config['idle_seconds'], require_locked_desktop=validate_policy(config['resources']) == 'workstation')
     samplers = {}
     intent = read_intent(control)
     generation, restart = intent.get('generation'), intent.get('restart')
     rev = revision()
     previous_state = None
     last_yield_reason, last_yield_at = [], None
+    last_gpu_trigger = None
     error = None
     try:
         while True:
@@ -241,7 +246,14 @@ def run(config):
                 samplers = {}
             samples = ({name: sampler.latest for name, sampler in samplers.items()}
                        if samplers else paused_samples(config))
+            now = time.monotonic()  # Captured after immutable sampler snapshots.
             state = policy.update(now, time.time(), intent['enabled'] and not stop.is_set(), samples)
+            gpu_activity = dict(policy_info(config['resources']), pending=False)
+            gpu_activity.update(samples.get('resources', {}).get('gpu_activity') or {})
+            last_gpu_trigger = gpu_activity.get('last_trigger') or last_gpu_trigger
+            gpu_activity['last_trigger'] = last_gpu_trigger
+            state['gpu_activity'] = gpu_activity
+            state['desktop_lock'] = samples.get('resources', {}).get('desktop_lock')
             if workers.process is not None and workers.process.poll() is not None and workers.yield_started is None:
                 error = f'worker exited with code {workers.process.returncode}'
                 policy.since = now

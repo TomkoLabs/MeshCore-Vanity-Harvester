@@ -53,12 +53,33 @@ meshcore logs -f       # Ctrl+C closes only the log follower
 ```
 
 **Waiting is normal:** workers start after 1,800 uninterrupted idle seconds.
-Desktop activity, inference, competing GPU work, sustained CPU load and resource
-pressure reset the timer. Required monitor failures block searching. A manual
+The selected desktop/GPU policy, configured inference, sustained CPU load and
+resource pressure determine eligibility and reset the timer. Required monitor failures block searching. A manual
 pause survives service restarts; `service enable` does not undo it. While paused,
 expensive host/HTTP monitoring sleeps; resume requires fresh checks and the full
 delay. Service changes may request sudo; `top`, `locate`, `status` and search
 intent commands run as the application owner.
+
+## GPU activity mode
+
+`meshcore set workstation` enables locked-desktop sharing on Linux with NVIDIA
+and logind. Apply it with `meshcore restart`; `meshcore status` distinguishes saved
+and effective modes. Every local graphical session must be positively locked.
+After 30 uninterrupted eligible minutes, workers start even if other applications
+retain CUDA contexts or GPU utilization stays high. Those readings are diagnostics
+only, including while searching. Unlocking yields immediately and resets the timer.
+
+**While locked, unmonitored GPU workloads can share the card with MeshCore.** Use
+`meshcore set strict` (then restart), or `meshcore stop`, when a workload needs
+exclusive access. Strict remains the default and preserves its existing GPU and
+desktop rules. Metal/CPU behavior is unchanged. Unsupported workstation
+configurations are rejected.
+
+Configured inference/admission, insufficient RAM/VRAM, sustained CPU load and
+required monitor failures still block/yield and require a fresh full cooldown.
+Request-level inference protection exists only when the host's monitoring is
+configured. Setting a mode never starts the controller or enables a paused search.
+Use `meshcore help` for the complete command list.
 
 ## Maintenance
 

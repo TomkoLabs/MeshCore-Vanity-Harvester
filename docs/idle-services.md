@@ -60,26 +60,106 @@ or `--config` selects another file. Host configuration is not committed. Example
 GPU monitors: `metal`, `cuda`, or explicitly `none`. Desktop monitors: `macos`
 (IOHID idle), `logind` (Linux graphical-session idle hints), or explicitly
 `unused` on headless hosts. A missing/invalid configured monitor fails closed.
+In strict mode, for Linux graphical sessions, an explicit `LockedHint=yes` permits the normal
+idle countdown even if the desktop keeps reporting `IdleHint=no`. An unlocked
+session, or one without a lock hint, still requires `IdleHint=yes`. Lock/unlock
+transitions reset the countdown; unlocking yields even when the idle timestamp
+is unchanged. Every graphical session is checked, and all other resource and
+inference guards still apply throughout the full 1,800-second production delay.
 An empty `sources` list deliberately disables inference integration; it is not
 appropriate for a host serving inference. Status reports that distinction.
 Linux CUDA additionally supports `min_vram_mib` (512 default). GB10's N/A VRAM
 uses available unified RAM. Explicit `cached_gpu_process_patterns` may exempt
 monitored LLM residency from the CUDA-context blocker or Metal housekeeping
-counters; never exempt unmonitored inference. On M5, `cached_gpu_activity_files` identifies the exact server PID from a fresh
+counters; never exempt unmonitored inference. On macOS, `cached_gpu_activity_files` identifies the exact server PID from a fresh
 hook heartbeat because IORegistry calls it generic Python. Cached oMLX performs
 small GPU housekeeping jobs; its admission and scheduler sources still block
 on real work and fail closed when unavailable. Never use a generic Python
 process-name exemption.
-Other compute contexts block. macOS uses accumulated per-process GPU time and
+In strict mode, other compute contexts block. macOS uses accumulated per-process GPU time and
 excludes MeshCore descendants and configurable normal desktop clients. Memory pressure always blocks;
 MeshCore never unloads a model. CPU usage is measured from external process-time
 deltas, excluding owned worker processes, rather than total system load. CPU
 activity must exceed `cpu_busy_cores` continuously for `cpu_busy_seconds`
 (default 4 cores / 10 seconds). A dip clears the sustained timer. Inference,
-GPU, memory pressure and failed-monitor responses remain immediate.
+strict GPU guards, memory pressure and failed-monitor responses remain immediate.
 `last_idle_reset_reason/at` and `last_yield_reason/at` retain the latest cause
 and Unix timestamp. Existing macOS installations can retain their service identity
 with `launchd_label`; new installations default to `org.meshcore.vanity-harvester`.
+
+## Strict and workstation GPU activity policy
+
+The optional host field `resources.gpu_activity_policy` accepts only `strict` or
+`workstation`. Missing means `strict`, including new installations. No hostname,
+application name or desktop environment selects the policy automatically.
+
+```bash
+meshcore set workstation
+meshcore status
+meshcore restart
+meshcore set strict
+meshcore restart
+```
+
+The setter atomically updates only the policy in the selected host configuration,
+preserving unrelated values and file permissions. Repeating the same set does not
+rewrite the file. It does not change search intent or controller availability.
+Configuration is loaded at controller startup: there is no live reload. Use
+`meshcore restart` to apply a saved change; restarting a stopped controller starts
+it, while a manually paused search stays paused. `meshcore status` reports
+`gpu_activity.saved_mode`, `effective_mode` and `pending_apply`; effective mode is
+null when the controller is stopped. Workstation is supported only on Linux with
+`resources.gpu=cuda` and `resources.desktop=logind`; loading or saving an unsupported
+workstation configuration fails with a clear explanation. Metal and CPU-only
+behavior is unchanged.
+
+Strict preserves all existing rules: external CUDA contexts block unless covered
+by the existing explicit monitored-runtime exemption; aggregate NVIDIA utilization
+**above 15%** blocks before owned workers start. Its graphical idle-hint eligibility,
+full cooldown and running-worker GPU handling remain unchanged.
+
+Workstation requires at least one local graphical session, and **every relevant
+local X11/Wayland session must report `LockedHint=yes` and `Remote=no`**. An idle or
+blanked screen with no confirmed lock does not qualify. Missing/unknown lock or
+locality information prevents startup; an additional unlocked local session blocks
+it. Explicit remote sessions do not qualify as local locks. Lock transitions still
+reset the timer, so unlock yields even with an unchanged idle timestamp. Existing
+logind sampling is reused; there is no separate mouse monitor. Fresh lock and
+required-monitor observations are checked throughout waiting/searching and before
+launch. No lock starts a search immediately: all other hard blockers must clear,
+then the existing full 1,800-second countdown must complete.
+
+In workstation mode, **external CUDA contexts and aggregate GPU utilization are
+diagnostics only before and after startup**. They never hold startup, reset the
+timer or yield a worker on their own. The previous workstation five-second
+utilization grace/startup hold is removed. No hostname or application allowlist
+is involved. The existing GPU queries still run: their failures fail closed, and
+available RAM/VRAM guards remain enforced. An unavailable utilization counter from
+a successful resource query is reported as null, not treated as GPU activity.
+
+**While locked, unmonitored GPU workloads can share the card with MeshCore.** Use
+strict mode or `meshcore stop` when another workload needs exclusive access.
+Request-level inference protection is present only when activity/admission/scheduler
+sources are configured; workstation mode does not create that monitoring. Configured
+priority sources still win even when the same runtime's CUDA context is informational.
+Unlock, configured inference, memory/VRAM shortage, the existing sustained CPU guard,
+manual stop and required-monitor failures remain independent blockers. After a real
+blocker clears, a fresh full cooldown is required.
+
+Status separates actual blockers (`reasons`, existing reset/yield fields) from
+GPU diagnostics. `gpu_activity.utilization_role` and `external_cuda_role` identify
+the policy; `external_cuda_processes` lists external PIDs/names and whether each
+context blocks. Workstation threshold/grace are null, `pending` is false and
+`startup_hold_reasons` is empty. `desktop_lock` reports confirmed eligibility,
+observed time and session lock/locality details. Strict still retains its last
+measured utilization trip in `gpu_activity.last_trigger` for the controller lifetime,
+including while paused. Inspect saved blocker and monitor evidence if a countdown
+does not complete; a visible GPU context alone is not a workstation blocker.
+
+`meshcore help` and `meshcore --help` print the same complete screen without
+reading the host config or requiring a running controller. `stop` pauses search;
+`service stop` stops the controller while retaining search and boot settings;
+`service disable` stops it and disables boot startup while retaining search intent.
 
 ## Inference hooks and monitoring
 
@@ -90,11 +170,11 @@ and never load models. Exact deployed sources and acceptance belong in private
 operations records.
 
 `prepare_inference_hook.py` prepares a small checksum-guarded patch to the
-existing GX10 gateway or oMLX ASGI app. It does not activate it. The standalone
+existing inference gateway or oMLX ASGI app. It does not activate it. The standalone
 hook records only an epoch, sequence, active count and heartbeat in a private
 file. No prompt, response, credential or private key is recorded. It wraps the
 whole streamed request, including failures, overlapping/queued work and
-cancellation; GX10's existing relay drains disconnects. oMLX POST `/v1/` and
+cancellation; the supported inference relay drains disconnects. oMLX POST `/v1/` and
 `/api/` operations include token counting and model preparation, which can load
 a model. GET status/health calls remain excluded. oMLX's read-only
 `/api/status` additionally tracks loading and scheduler collectors/waiting work

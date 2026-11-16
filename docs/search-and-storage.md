@@ -146,7 +146,7 @@ reports whether prefix harvesting or legacy campaigns are actually active.
 Each additional fixed hex character costs about **16×** as many attempts.
 See [search odds and hardware considerations](search-strategy.md) for
 waiting-time examples, what the improvements change, and how to compare
-the desktop host, GX10 and other machines.
+the desktop host, the second host and other machines.
 
 ## Command line
 
@@ -277,8 +277,8 @@ Resuming from the saved leaderboards.
 
 Run one independent harvester per computer and periodically merge their private
 snapshots. This is deliberately offline: there is no shared-file locking, no
-SMB dependency, and no requirement that the desktop host and GX10 can reach each other
-while they search. Each machine keeps running at full speed if the other one is
+SMB dependency, and no requirement that the two hosts can reach each other while
+they search. Each machine keeps running at full speed if the other one is
 off, busy, or isolated on another VLAN.
 
 The hostname is used as the compute-source identity by default. Naming it
@@ -286,30 +286,30 @@ explicitly makes the setup self-documenting:
 
 ```bash
 # On the desktop host
-./run.sh --node-id kraken
+./run.sh --node-id node-a
 
-# On GX10
-./run.sh --node-id gx10
+# On the second host
+./run.sh --node-id node-b
 ```
 
-When it is time to combine them, securely transfer GX10's
+When it is time to combine them, securely transfer the second host's
 `data/leaderboards_private.json` to the desktop host. Stop the desktop host's harvester, then run:
 
 ```bash
-./run.sh --node-id kraken --merge imports/gx10-leaderboards_private.json
+./run.sh --node-id node-a --merge imports/node-b-leaderboards_private.json
 ```
 
 The destination defaults to the desktop host's normal `data/` directory. Its existing
 private snapshot is included automatically, so the command above merges both
-the desktop host and GX10 in place. Sources may be private JSON files or complete data
+the desktop host and the second host in place. Sources may be private JSON files or complete data
 directories, and any number can be supplied:
 
 ```bash
-./run.sh --node-id kraken --merge imports/gx10.json imports/node3.json
+./run.sh --node-id node-a --merge imports/node-b.json imports/node3.json
 
 # Or build a separate merged directory without touching the normal one:
 ./run.sh --node-id merge-hub --data-dir /secure/merged-data \
-  --merge /secure/kraken-data /secure/gx10-data
+  --merge /secure/node-a-data /secure/node-b-data
 ```
 
 The command accepts both current and old private files. It walks nested
@@ -356,16 +356,16 @@ counters use stable source fingerprints to avoid counting identical copies
 twice. Files without recognizable work metadata contribute keys without
 inventing attempt totals; their combined statistics are marked approximate.
 
-To give GX10 the combined baseline, securely copy the desktop host's newly merged
-`leaderboards_private.json` to a temporary path on GX10, stop GX10's harvester,
+To give the second host the combined baseline, securely copy the desktop host's newly merged
+`leaderboards_private.json` to a temporary path on the second host, stop the second host's harvester,
 and merge it there:
 
 ```bash
-./run.sh --node-id gx10 --merge /secure/incoming/merged-private.json
-./run.sh --node-id gx10
+./run.sh --node-id node-b --merge /secure/incoming/merged-private.json
+./run.sh --node-id node-b
 ```
 
-GX10's current local snapshot is again included automatically, so finds made
+the second host's current local snapshot is again included automatically, so finds made
 after the transfer are not discarded. Per-node work counters travel with the
 snapshot; future merges take the newest counter for each node instead of
 double-counting the shared baseline. Use a unique `--node-id` for every

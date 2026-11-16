@@ -7,7 +7,7 @@ import subprocess
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
-PATHS = ['README.md','LICENSE','THIRD_PARTY.md','requirements.txt','pyproject.toml',
+PATHS = ['README.md','CHANGELOG.md','data/README.md','LICENSE','THIRD_PARTY.md','requirements.txt','pyproject.toml',
          'install.sh','run.sh','.gitignore','.editorconfig','.gitattributes','.github',
          'CONTRIBUTING.md','SECURITY.md','meshcore_vanity_harvester.py','cuda_probe.cu',
          'meshcore_vanity','mc-keygen/src','mc-keygen/cuda','mc-keygen/metal','mc-keygen/docs',
