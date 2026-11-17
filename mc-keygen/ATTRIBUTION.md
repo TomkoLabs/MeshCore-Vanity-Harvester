@@ -79,3 +79,10 @@ screening header adds Metal address spaces without changing the CUDA policy.
 Optional Apple-only metal/objc dependencies are in Cargo.toml/Cargo.lock.
 `backend-info` identifies the compiled backend. Native Metal search is GPU-only;
 Linux defaults are unchanged. See `../docs/apple-silicon.md` for acceptance.
+
+## 2026-11-16: GPU duty pacing
+
+Added a shared CUDA/Metal completed-batch loop and interruptible proportional
+wait in `src/duty.rs`. Batch kernels, chain generation and overflow replay are
+unchanged. The supervisor protocol acknowledges GPU duty and reports completed
+counters before pacing; stdin-stop wakes the worker. CPU search is unchanged.

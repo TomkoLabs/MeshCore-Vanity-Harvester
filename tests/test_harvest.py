@@ -310,7 +310,7 @@ class NativeHarvestIntegrationTests(unittest.TestCase):
             self.assertEqual(public_key_from_meshcore_private(bytes.fromhex(event["private_key"])).hex().upper(), event["public_key"])
         result = subprocess.run(base + ["--benchmark"], capture_output=True, text=True, timeout=20, check=True)
         self.assertNotIn("private_key", result.stdout)
-        self.assertTrue(all(json.loads(line)["type"] in ("stats", "done") for line in result.stdout.splitlines()))
+        self.assertTrue(all(json.loads(line)["type"] in ("gpu_ready", "stats", "done") for line in result.stdout.splitlines()))
 
     def test_engine_consumes_native_statistics_without_waiting_for_a_match(self):
         base = Config.create(data_directory=Path(self.directory.name))
@@ -322,6 +322,28 @@ class NativeHarvestIntegrationTests(unittest.TestCase):
         self.assertGreater(engine.progress["harvest_attempts_total"], 0)
         self.assertEqual(engine.progress["failures_total"], 0)
         self.assertIsNone(engine.current_process)
+
+    def test_real_gpu_worker_restart_picks_up_saved_duty_and_retains_progress(self):
+        base = Config.create(data_directory=Path(self.directory.name))
+        path = Path(self.directory.name)/'host.json'
+        path.write_text('{}')
+        config = replace(base, gpu=replace(base.gpu, campaign_time_slice_seconds=0.2,
+                                         duty_config_path=path))
+        engine = KeygenEngine(self.binary, config, queue.Queue())
+        if engine.mode != 'gpu':
+            self.skipTest('actual GPU required for native duty acknowledgement')
+        if not engine.capabilities.get('gpu_duty'):
+            self.skipTest('rebuild for gpu-duty-v1')
+        engine.set_cutoff(28_000_000)
+        self.assertEqual(engine._run_harvest(), 'complete')
+        first = engine.progress['harvest_attempts_total']
+        self.assertGreater(first, 0)
+        path.write_text('{"gpu_duty_percent":70}')
+        self.assertEqual(engine._run_harvest(), 'complete')
+        self.assertEqual(engine.launch_duty, 70)
+        self.assertGreater(engine.progress['harvest_attempts_total'], first)
+        self.assertEqual(engine.progress['failures_total'], 0)
+        self.assertIsNone(engine.snapshot()['gpu_duty_percent'])
 
     def test_stdin_stop_flushes_a_done_event(self):
         policy = Path(self.directory.name) / "policy.json"

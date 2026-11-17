@@ -1,16 +1,15 @@
 //! Metal harvesting with persistent allocations, independent chains, lossless
 //! overflow replay, exact attempt counts and a mandatory device/host self-test.
 
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
-use std::time::{Duration, Instant};
+use std::sync::{atomic::AtomicBool, Arc};
 
 use std::ffi::c_void;
 use metal::{Buffer, CommandQueue, ComputePipelineState, Device, MTLResourceOptions, MTLSize};
 use curve25519_dalek::EdwardsPoint;
 use crate::metal_gpu::{compile_kernel, make_pipeline};
-use crate::harvest::{emit, emit_pair, fill_chain_starts, verified_pair, HarvestEvent, HarvestPolicy};
+use crate::harvest::{emit, fill_chain_starts, verified_pair, HarvestPolicy};
 use crate::search::advance_scalar;
-use crate::types::MeshCoreKeypair;
+use crate::duty::{HarvestBatch, run_batches};
 
 const ITERS: u64 = 256;
 const CAPACITY: u32 = 4096;
@@ -23,12 +22,6 @@ fn upload(buffer: &Buffer, bytes: &[u8]) {
 }
 fn words_bytes(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|word| word.to_le_bytes()).collect()
-}
-
-struct HarvestBatch {
-    keys: Vec<MeshCoreKeypair>,
-    attempts: u64,
-    replayed: u64,
 }
 
 pub struct MetalHarvester {
@@ -163,25 +156,8 @@ impl MetalHarvester {
     }
 }
 
-pub fn run_gpu(policy: HarvestPolicy, seconds: f64, stop: Arc<AtomicBool>, benchmark: bool) -> Result<(), String> {
+pub fn run_gpu(policy: HarvestPolicy, seconds: f64, stop: Arc<AtomicBool>, benchmark: bool, duty: u8) -> Result<(), String> {
     let mut harvester = objc::rc::autoreleasepool(|| MetalHarvester::new(policy))?;
-    let start = Instant::now();
-    let mut last_stats = start;
-    let mut attempts = 0;
-    let mut replayed_attempts = 0;
-    while !stop.load(Ordering::Relaxed) && start.elapsed().as_secs_f64() < seconds {
-        let batch = objc::rc::autoreleasepool(|| harvester.batch())?;
-        attempts += batch.attempts;
-        replayed_attempts += batch.replayed;
-        if !benchmark {
-            for pair in batch.keys { emit_pair(pair).map_err(|e| e.to_string())?; }
-        }
-        if last_stats.elapsed() >= Duration::from_secs(1) {
-            emit(&HarvestEvent::Stats { attempts, elapsed_secs: start.elapsed().as_secs_f64(), replayed_attempts })
-                .map_err(|e| e.to_string())?;
-            last_stats = Instant::now();
-        }
-    }
-    emit(&HarvestEvent::Done { attempts, elapsed_secs: start.elapsed().as_secs_f64(), replayed_attempts })
-        .map_err(|e| e.to_string())
+    run_batches(seconds, &stop, benchmark, duty, || objc::rc::autoreleasepool(|| harvester.batch()),
+                |event| emit(&event).map_err(|e| e.to_string()))
 }

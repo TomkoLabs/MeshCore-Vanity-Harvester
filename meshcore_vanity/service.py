@@ -17,6 +17,7 @@ import psutil
 
 from . import source_revision
 from .activity import atomic_json
+from .duty import duty_status, parse_duty, validate_duty
 from .gpu_policy import policy_info, policy_mode, validate_policy
 from .controller import ROOT, config_path, load_config, read_intent, write_intent
 
@@ -215,16 +216,14 @@ def gpu_policy_status(config, status, alive):
     return value
 
 
-def set_gpu_policy(path, mode, config):
-    validate_policy(dict(config['resources'], gpu_activity_policy=mode))
+def update_host_config(path, update):
     path = path.expanduser().resolve()
     original = path.read_bytes()
     metadata = path.stat()
     if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid():
         raise ValueError('host configuration must be a regular file owned by this account')
     raw = json.loads(original)
-    if policy_mode(raw.get('resources', {})) != mode:
-        raw.setdefault('resources', dict(config['resources']))['gpu_activity_policy'] = mode
+    if update(raw):
         # Reuse the private atomic writer, then apply the ORIGINAL mode/group
         # before the final replacement. No intent or unrelated settings are changed.
         fd, name = tempfile.mkstemp(prefix=path.name+'.', suffix='.tmp', dir=path.parent)
@@ -242,6 +241,39 @@ def set_gpu_policy(path, mode, config):
             os.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
+
+
+def update_policy(raw, mode, config):
+    if policy_mode(raw.get('resources', {})) == mode:
+        return False
+    raw.setdefault('resources', dict(config['resources']))['gpu_activity_policy'] = mode
+    return True
+
+
+def set_gpu_duty(path, percent, config):
+    validate_duty(percent)
+    def update(raw):
+        if raw.get('gpu_duty_percent', 100) == percent:
+            return False
+        raw['gpu_duty_percent'] = percent
+        return True
+    update_host_config(path, update)
+    control = Path(config['control_dir'])
+    alive = service_alive(control)
+    try:
+        status = json.loads((control/'controller.json').read_text()) if alive else {}
+    except (OSError, ValueError):
+        status, alive = {}, False
+    state = duty_status(dict(config, gpu_duty_percent=percent), status, alive)
+    active = state['active_percent']
+    print(f'Saved GPU duty: {percent}%. Active: '+(f'{active}%.' if active is not None else 'none (no active GPU worker).'))
+    print('Pending: applies automatically at the next GPU worker start.' if state['pending_apply'] else 'Already active; no change pending.')
+    print('Search intent, service and idle countdown were not changed.')
+
+
+def set_gpu_policy(path, mode, config):
+    validate_policy(dict(config['resources'], gpu_activity_policy=mode))
+    update_host_config(path, lambda raw: update_policy(raw, mode, config))
     control = Path(config['control_dir'])
     alive = service_alive(control)
     try:
@@ -267,6 +299,7 @@ def main(argv=None):
   help / --help       Show this complete command list; works with controller stopped
   set strict          Save immediate aggregate NVIDIA GPU activity blocking (default)
   set workstation     Save locked Linux/NVIDIA sharing policy; restart to apply
+  setduty <1–100>     Save GPU search duty; applies at next GPU worker start
   top [N]             Show saved public results (default: 20); never starts searching
   locate [selector]   Show paths/revision; selectors: app, config, data, control, key-file
   start / stop        Enable idle-only search / pause search persistently
@@ -282,12 +315,12 @@ def main(argv=None):
 Waiting with a countdown is healthy. Start never bypasses the idle window.
 Find your data: cd "$(meshcore locate data)"
 Only native system-service changes may request sudo.""")
-    parser.add_argument('action', choices=['help','set','top','locate','service','start','stop','restart','status','logs','foreground','prepare-service'])
+    parser.add_argument('action', choices=['help','set','setduty','top','locate','service','start','stop','restart','status','logs','foreground','prepare-service'])
     parser.add_argument('argument', nargs='?', help='policy mode, top count, locate selector, or service action')
     parser.add_argument('-f', '--follow', action='store_true', help='follow logs')
     parser.add_argument('--config', type=Path, default=config_path(), help='host configuration path')
     args = parser.parse_args(argv)
-    if args.argument and args.action not in ('set','top','locate','service'):
+    if args.argument and args.action not in ('set','setduty','top','locate','service'):
         parser.error('this command does not accept an extra argument')
     if args.action == 'help':
         parser.print_help()
@@ -299,6 +332,8 @@ Only native system-service changes may request sudo.""")
             if args.argument not in ('strict', 'workstation'):
                 raise ValueError('set requires strict or workstation')
             set_gpu_policy(args.config, args.argument, config)
+        elif args.action == 'setduty':
+            set_gpu_duty(args.config, parse_duty(args.argument), config)
         elif args.action == 'top':
             count = int(args.argument or 20)
             if count < 1:
@@ -351,6 +386,7 @@ Only native system-service changes may request sudo.""")
                 alive = False
             status['service_health'] = 'running' if alive else 'unavailable/stale'
             status['gpu_activity'] = gpu_policy_status(config, status, alive)
+            status['gpu_duty'] = duty_status(config, status, alive)
             status['enabled'] = read_intent(control)['enabled']
             if not alive:
                 status['last_observed_state'] = status['state']

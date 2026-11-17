@@ -176,6 +176,8 @@ class GpuConfig:
     """Native prefix harvesting and optional legacy campaign settings."""
 
     enabled: bool = True
+    duty_percent: int = 100
+    duty_config_path: Optional[Path] = None  # runtime source, not a second saved setting
     backend: str = field(default_factory=backend_platform)
     broad_harvest: bool = True
     harvest_minimum_bits: float = 28.0

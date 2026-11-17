@@ -204,7 +204,14 @@ def config_from_arguments(arguments: argparse.Namespace) -> Config:
         max_runtime_seconds=arguments.max_runtime or 0.0,
         node_id=arguments.node_id,
     )
-    return replace(config, gpu=replace(config.gpu, broad_harvest=not arguments.prefix_campaigns,
+    from .duty import read_duty, parse_duty
+    from .controller import config_path
+    duty = 100
+    if arguments.search_now:
+        duty = (parse_duty(os.environ['MESHCORE_GPU_DUTY_PERCENT'])
+                if os.environ.get('MESHCORE_CONTROLLER_PID') else read_duty(config_path()))
+    return replace(config, gpu=replace(config.gpu, duty_percent=duty,
+                                      duty_config_path=config_path() if arguments.search_now else None, broad_harvest=not arguments.prefix_campaigns,
                                       harvest_minimum_bits=arguments.harvest_min_bits))
 
 
@@ -492,6 +499,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                      for record in board.values()}
             for public_key in seen:
                 engine.register_public_key(str(public_key))
+    except ValueError as error:
+        print(f"GPU setup refused: {error}", file=sys.stderr)
+        lock_file.close()
+        return 1
     except KeyboardInterrupt:
         print("\nStopped before harvesting began. Nothing was changed.", file=sys.stderr)
         try:
@@ -710,6 +721,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 snapshot = engine.snapshot() if engine else {}
                 atomic_json(Path(os.environ['MESHCORE_CONTROL_DIR'])/'worker.json', {
                     'pid': os.getpid(), 'backend': config.gpu.backend if engine and engine.mode == 'gpu' else 'cpu',
+                    'gpu_duty_percent': snapshot.get('gpu_duty_percent'),
+                    'gpu_pacing': snapshot.get('gpu_pacing'),
                     'device': backend.headline, 'cpu_workers': len(workers),
                     'keys_per_second': snapshot.get('keys_per_second', 0) if snapshot.get('session_attempts', 0) else None,
                     'native_attempts_this_session': snapshot.get('session_attempts', 0),

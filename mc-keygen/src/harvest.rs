@@ -99,6 +99,9 @@ pub fn verified_pair(public_key: [u8; 32], scalar: [u8; 32]) -> Result<MeshCoreK
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HarvestEvent {
+    GpuReady { duty_percent: u8 },
+    Pacing { attempts: u64, elapsed_secs: f64, replayed_attempts: u64,
+             batch_seconds: f64, pause_seconds: f64 },
     Match { public_key: String, private_key: String },
     Stats { attempts: u64, elapsed_secs: f64, replayed_attempts: u64 },
     Done { attempts: u64, elapsed_secs: f64, replayed_attempts: u64 },

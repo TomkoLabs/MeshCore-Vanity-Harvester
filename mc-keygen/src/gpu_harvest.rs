@@ -1,26 +1,19 @@
 //! CUDA harvesting with persistent allocations, independent chains, lossless
 //! overflow replay, exact attempt counts and a mandatory device/host self-test.
 
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
-use std::time::{Duration, Instant};
+use std::sync::{atomic::AtomicBool, Arc};
 
 use cudarc::driver::{CudaFunction, CudaSlice, CudaStream, LaunchConfig, PushKernelArg};
 use curve25519_dalek::EdwardsPoint;
 
 use crate::gpu::compile_kernel;
-use crate::harvest::{emit, emit_pair, fill_chain_starts, verified_pair, HarvestEvent, HarvestPolicy};
+use crate::harvest::{emit, fill_chain_starts, verified_pair, HarvestPolicy};
 use crate::search::advance_scalar;
-use crate::types::MeshCoreKeypair;
+use crate::duty::{HarvestBatch, run_batches};
 
 const BLOCK: u32 = 128;
 const ITERS: u64 = 256;
 const CAPACITY: u32 = 4096;
-
-struct HarvestBatch {
-    keys: Vec<MeshCoreKeypair>,
-    attempts: u64,
-    replayed: u64,
-}
 
 pub struct CudaHarvester {
     stream: Arc<CudaStream>,
@@ -142,25 +135,8 @@ impl CudaHarvester {
     }
 }
 
-pub fn run_gpu(policy: HarvestPolicy, seconds: f64, stop: Arc<AtomicBool>, benchmark: bool) -> Result<(), String> {
+pub fn run_gpu(policy: HarvestPolicy, seconds: f64, stop: Arc<AtomicBool>, benchmark: bool, duty: u8) -> Result<(), String> {
     let mut harvester = CudaHarvester::new(policy)?;
-    let start = Instant::now();
-    let mut last_stats = start;
-    let mut attempts = 0;
-    let mut replayed_attempts = 0;
-    while !stop.load(Ordering::Relaxed) && start.elapsed().as_secs_f64() < seconds {
-        let batch = harvester.batch()?;
-        attempts += batch.attempts;
-        replayed_attempts += batch.replayed;
-        if !benchmark {
-            for pair in batch.keys { emit_pair(pair).map_err(|e| e.to_string())?; }
-        }
-        if last_stats.elapsed() >= Duration::from_secs(1) {
-            emit(&HarvestEvent::Stats { attempts, elapsed_secs: start.elapsed().as_secs_f64(), replayed_attempts })
-                .map_err(|e| e.to_string())?;
-            last_stats = Instant::now();
-        }
-    }
-    emit(&HarvestEvent::Done { attempts, elapsed_secs: start.elapsed().as_secs_f64(), replayed_attempts })
-        .map_err(|e| e.to_string())
+    run_batches(seconds, &stop, benchmark, duty, || harvester.batch(),
+                |event| emit(&event).map_err(|e| e.to_string()))
 }

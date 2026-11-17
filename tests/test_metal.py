@@ -245,3 +245,26 @@ esac
             self.assertIn("--features metal --locked --target aarch64-apple-darwin", log)
             self.assertNotIn("cuda", log)
             self.assertEqual((root / "verify.log").read_text().count("verification"), 2)
+
+
+class MetalVerifierProtocolTests(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        spec=importlib.util.spec_from_file_location('verify_metal', ROOT/'scripts/verify_metal.py')
+        self.verifier=importlib.util.module_from_spec(spec);spec.loader.exec_module(self.verifier)
+
+    def events(self, duty):
+        return [dict(type='gpu_ready',duty_percent=duty)]+(
+            [dict(type='pacing',attempts=100,pause_seconds=.01)] if duty!=100 else [])+[
+            dict(type='done',attempts=100)]
+
+    def test_installer_accepts_acknowledged_full_and_reduced_duty(self):
+        for duty in (100,70):self.verifier.verify_events(self.events(duty),duty)
+
+    def test_installer_rejects_wrong_duty_missing_counters_and_identity_output(self):
+        done=dict(type='done',attempts=100)
+        for events,duty in (([done],100),(self.events(70),100),(self.events(100),70),
+                ([dict(type='gpu_ready',duty_percent=100),dict(type='done',attempts=0)],100),
+                ([dict(type='gpu_ready',duty_percent=100),dict(type='match',private_key='not-a-key'),done],100),
+                ([dict(type='gpu_ready',duty_percent=100),dict(done,private_key='not-a-key')],100)):
+            with self.subTest(events=events,duty=duty),self.assertRaises(ValueError):self.verifier.verify_events(events,duty)

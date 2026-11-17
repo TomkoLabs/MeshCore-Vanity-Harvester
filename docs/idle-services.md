@@ -255,3 +255,40 @@ overwrite current boards with the pre-upgrade snapshot. Keep both builds and the
 recovery folder. Interrupted upgrades stop with recovery instructions; never start
 a second writer. Host-specific batches and measured results belong in private
 deployment documentation.
+
+## GPU duty cycle
+
+`meshcore setduty 70` atomically saves the one per-machine `gpu_duty_percent`
+setting in the active host JSON (whole numbers 1–100; missing means 100).
+`meshcore setduty 100` restores full speed. Invalid values leave the file intact;
+unrelated fields and file permissions are preserved. The setter does not alter
+controller/search/boot intent or the idle timer. No restart is needed to queue a
+change: the existing controller reads **only this setting** at its next worker
+launch. A running GPU worker keeps its acknowledged percentage until it exits. The
+setting is also reread when the native campaign rolls over, without reloading
+other settings or restarting the Python supervisor.
+
+`meshcore status` adds `gpu_duty.saved_percent`, `active_percent` (null without a
+fresh active GPU worker), `pending_apply`, `worker_state`, and `applies`.
+`worker.gpu_duty_percent` is the native worker's acknowledgement, not an assumption
+based on the saved file. Pending means the saved value awaits a GPU worker start;
+a paused search remains paused. CPU-only operation keeps the saved setting for
+future GPU use and does not pace CPU workers.
+
+CUDA/Metal policy-v2 harvesters measure a completed batch using a monotonic clock
+and insert `batch_seconds * (100 / duty - 1)` seconds after accounting for matches
+and attempts: 350 ms at 70% gives a 150 ms pause. The wait is interruptible by the
+existing stdin-stop protocol and bounded by the campaign deadline. At 100%, no
+pacing wait is inserted. Pacing remains running search with GPU ownership; it
+does not reset cooldown or alter checkpoint/replay behavior or batch sizes.
+Legacy GPU prefix campaigns or an older native binary without `gpu-duty-v1`
+reject reduced duty before launching GPU search. Rebuild the selected CUDA or
+Metal backend as part of the upgrade; CPU-only fallback remains available.
+
+Duty controls time spent searching, **not utilization, watts, temperature or a
+guaranteed keys/sec ratio**. Batches can run at full speed. Strict/workstation,
+lock freshness, the production 1,800-second delay, configured inference/admission,
+resource/CPU guards and manual stop retain their behavior. While locked in
+workstation mode, unmonitored GPU work may share the device; use strict or
+`meshcore stop` for exclusive access. Monitoring must be configured on that host.
+No power limits, clocks, fans, drivers or privileges are changed.

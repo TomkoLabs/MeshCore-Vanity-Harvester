@@ -1,5 +1,13 @@
 # Changelog
 
+## GPU duty cycle
+
+- `meshcore setduty 1..100` saves per-machine GPU pacing, default 100. It applies
+  at the next GPU worker start without changing service/search intent or cooldown.
+- CUDA and Metal pace between accounted batches with interruptible waits; status
+  distinguishes saved, active and pending duty. CPU search and idle guards retain
+  their behavior. Rebuild the native backend for reduced duty.
+
 Entries are dated, not numbered. Releases are identified by their Git commit —
 `./run.sh --version` prints the one you are running — because a version string
 kept in a file goes stale the moment these sources are copied elsewhere.

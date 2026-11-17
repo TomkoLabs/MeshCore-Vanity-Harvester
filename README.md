@@ -81,6 +81,27 @@ Request-level inference protection exists only when the host's monitoring is
 configured. Setting a mode never starts the controller or enables a paused search.
 Use `meshcore help` for the complete command list.
 
+## GPU duty cycle
+
+```bash
+meshcore setduty 70    # pace GPU search at approximately 70% of elapsed search time
+meshcore setduty 100   # restore full speed (also the default when unset)
+meshcore status       # gpu_duty: saved_percent, active_percent and pending_apply
+```
+
+The saved value applies automatically at the **next GPU worker start**, including
+with the same controller still running. Setting it never starts/restarts a worker,
+unpauses search or resets the idle countdown. Status reports no active GPU worker
+when none is running; a different saved value remains pending until the next start.
+
+CUDA and Metal finish each existing batch, account for its results, then wait in
+proportion to its duration. Stops and inference handoffs interrupt the wait. CPU
+search is unchanged. Duty controls **time spent searching**, not GPU utilization,
+wattage, temperature or a guaranteed keys/sec ratio: each batch can still run at
+full speed. Strict/workstation protection and the full idle delay still apply.
+Older binaries and legacy GPU prefix campaigns reject reduced duty; rebuild the
+native harvester with this release. No device-wide settings are changed.
+
 ## Maintenance
 
 `meshcore restart` restarts the controller while preserving search intent.

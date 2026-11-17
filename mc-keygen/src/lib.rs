@@ -9,6 +9,8 @@ compile_error!("feature `gpu` requires a backend; enable `cuda` or `metal`");
 
 pub mod keygen;
 pub mod harvest;
+#[cfg(any(feature = "gpu", test))]
+pub mod duty;
 pub mod search;
 pub mod types;
 

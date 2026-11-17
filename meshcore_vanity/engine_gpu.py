@@ -264,6 +264,7 @@ def detect_capabilities(binary: Path) -> Dict[str, bool]:
         except (OSError, subprocess.TimeoutExpired):
             pass
     return {
+        "gpu_duty": "gpu-duty-v1" in text,
         "metal": metal,
         "gpu": "--gpu-only" in text,
         "verify": "--verify" in text,
@@ -742,6 +743,9 @@ class KeygenEngine:
         # Probed once: a GPU does not appear or vanish mid-run, and asking
         # nvidia-smi repeatedly would be a subprocess per status line.
         self.device = "Apple Metal" if self.gpu.backend == "metal" else gpu_name()
+        self.launch_duty = self._check_duty(self.gpu.duty_percent)
+        self.active_duty = None
+        self.pacing = None
         self.stop_event = threading.Event()
         self.lock = threading.Lock()
         self.progress = load_progress(config, set(self.targets_by_prefix))
@@ -792,6 +796,9 @@ class KeygenEngine:
             snapshot["active_started"] = self.active_started
             snapshot["alive"] = self.thread.is_alive()
             snapshot["session_attempts"] = self.session_attempts
+            running = self.current_process is not None and self.current_process.poll() is None
+            snapshot['gpu_duty_percent'] = self.active_duty if running and self.mode == 'gpu' else None
+            snapshot['gpu_pacing'] = self.pacing if running else None
         return snapshot
 
     def set_cutoff(self, cutoff_score: int) -> None:
@@ -835,6 +842,20 @@ class KeygenEngine:
             spare = max(1, len(self.gpu_host_cpu_ids))
             return ["--threads", str(spare)]
         return []
+
+    def _check_duty(self, percent):
+        from .duty import validate_duty
+        validate_duty(percent)
+        if self.mode == 'gpu' and percent != 100 and not (
+                self.harvesting and self.capabilities.get('gpu_duty')):
+            raise ValueError('reduced GPU duty requires a rebuilt CUDA/Metal policy-v2 harvester with gpu-duty-v1; legacy GPU campaigns are unsupported')
+        return percent
+
+    def _next_duty(self):
+        from .duty import read_duty
+        self.launch_duty = self._check_duty(read_duty(self.gpu.duty_config_path)
+            if self.gpu.duty_config_path else self.gpu.duty_percent)
+        return self.launch_duty
 
     @property
     def gpu_host_cpu_ids(self):
@@ -931,7 +952,13 @@ class KeygenEngine:
         if not isinstance(payload, dict):
             raise ValueError("harvest event must be an object")
         kind = payload.get("type")
-        if kind in ("stats", "done"):
+        if kind == 'gpu_ready':
+            if self.mode != 'gpu' or payload.get('duty_percent') != self.launch_duty:
+                raise ValueError('native GPU duty acknowledgement does not match requested duty')
+            with self.lock:
+                self.active_duty = self.launch_duty
+            return previous
+        if kind in ("stats", "done", "pacing"):
             attempts = payload.get("attempts")
             elapsed = payload.get("elapsed_secs")
             replayed = payload.get("replayed_attempts")
@@ -941,6 +968,9 @@ class KeygenEngine:
                     or elapsed <= 0 or elapsed < previous[1]):
                 raise ValueError("invalid or decreasing harvest statistics")
             with self.lock:
+                if kind == 'pacing':
+                    self.pacing = dict(batch_seconds=payload.get('batch_seconds'),
+                                       pause_seconds=payload.get('pause_seconds'), observed_monotonic=time.monotonic())
                 self.progress["harvest_attempts_total"] += attempts - previous[0]
                 self.session_attempts += attempts - previous[0]
                 self.progress["harvest_replayed_attempts_total"] += replayed - previous[2]
@@ -984,16 +1014,20 @@ class KeygenEngine:
             with tempfile.TemporaryDirectory(prefix="meshcore-policy-") as directory, tempfile.TemporaryFile() as errors:
                 policy_file = Path(directory) / "policy.json"
                 policy_file.write_text(json.dumps(build_policy(policy_cutoff)), encoding="ascii")
+                duty = self._next_duty()
                 command = build_command(self.binary, [
                     "harvest", "--policy", str(policy_file), "--seconds",
                     str(min(86400.0, self.gpu.campaign_time_slice_seconds)), "--stdin-stop",
                     *self._mode_arguments(),
+                    *(['--gpu-duty', str(duty)] if self.mode == 'gpu' and self.capabilities.get('gpu_duty') else []),
                 ], self.gpu_host_cpu_ids)
                 process = subprocess.Popen(command, cwd=str(PROJECT_DIRECTORY),
                     env=subprocess_environment(self.gpu), stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE, stderr=errors)
                 with self.lock:
                     self.current_process = process
+                    if self.mode == 'gpu' and not self.capabilities.get('gpu_duty'):
+                        self.active_duty = 100  # Old worker; reduced duty was refused.
                 os.set_blocking(process.stdout.fileno(), False)
                 pending = b""
                 deadline = started + self.gpu.campaign_time_slice_seconds + self.gpu.self_test_timeout_seconds + 30
@@ -1048,6 +1082,8 @@ class KeygenEngine:
                     process.stdout.close()
             with self.lock:
                 self.current_process = None
+                self.active_duty = None
+                self.pacing = None
                 self.active_started = None
                 self.progress["elapsed_seconds_total"] += time.monotonic() - started
             self.save()
@@ -1068,6 +1104,11 @@ class KeygenEngine:
         return True
 
     def _run_campaign(self, campaign: Tuple[str, ...]) -> str:
+        try:
+            self._next_duty()
+        except (OSError, ValueError) as error:
+            self._record_failure(str(error))
+            return 'failure'
         identifier = campaign_id(campaign)
         command = build_command(
             self.binary, [*campaign, "--json", *self._mode_arguments()], self.gpu_host_cpu_ids
@@ -1087,6 +1128,8 @@ class KeygenEngine:
 
             with self.lock:
                 self.current_process = process
+                if self.mode == 'gpu':
+                    self.active_duty = 100  # Legacy campaigns only support full speed.
                 runs = self.progress["campaign_runs"]
                 runs[identifier] = int(runs.get(identifier, 0)) + 1
                 target_runs = self.progress["target_runs"]
@@ -1120,6 +1163,8 @@ class KeygenEngine:
             stderr_text = err_file.read().decode("utf-8", "replace")
             with self.lock:
                 self.current_process = None
+                self.active_duty = None
+                self.pacing = None
                 self.active_started = None
                 self.progress["elapsed_seconds_total"] += elapsed
 

@@ -18,6 +18,7 @@ import uuid
 import psutil
 
 from .activity import atomic_json
+from .duty import read_duty, validate_duty
 from . import source_revision
 from .idle import IdlePolicy
 from .gpu_policy import policy_info, validate_policy
@@ -39,6 +40,7 @@ def load_config(path=None):
     for field in ('data_dir', 'control_dir'):
         resolved = Path(value[field]).expanduser()
         value[field] = str(resolved if resolved.is_absolute() else ROOT/resolved)
+    value['gpu_duty_percent'] = validate_duty(value.get('gpu_duty_percent', 100))
     value.setdefault('idle_seconds', 1800)
     value.setdefault('worker_args', ['--cpu-workers', '2'])
     value.setdefault('resources', {'gpu': 'metal' if platform.system() == 'Darwin' else ('cuda' if shutil.which('nvidia-smi') else 'none'),
@@ -97,8 +99,9 @@ def paused_samples(config):
 
 
 class Workers:
-    def __init__(self, config, lock):
+    def __init__(self, config, lock, config_file=None):
         self.config, self.lock = config, lock
+        self.config_file = Path(config_file or config_path())
         self.process = None
         self.group = None
         self.yield_started = None
@@ -138,7 +141,8 @@ class Workers:
     def start(self):
         if self.pids():
             raise RuntimeError('owned processes still present')
-        env = dict(os.environ, MESHCORE_LOCK_FD=str(self.lock.fileno()),
+        duty = read_duty(self.config_file)  # Only this setting reloads; never resets policy.
+        env = dict(os.environ, MESHCORE_CONFIG=str(self.config_file.resolve()), MESHCORE_GPU_DUTY_PERCENT=str(duty), MESHCORE_LOCK_FD=str(self.lock.fileno()),
                    MESHCORE_CONTROLLER_PID=str(os.getpid()), MESHCORE_CONTROL_DIR=self.config['control_dir'], PYTHONUNBUFFERED='1')
         self.process = subprocess.Popen([sys.executable, '-m', 'meshcore_vanity', '--search-now',
                     '--data-dir', self.config['data_dir'], '--no-colour', *self.config['worker_args']],
@@ -188,7 +192,7 @@ class Workers:
         return False
 
 
-def run(config):
+def run(config, config_file=None):
     # Keep the waiting controller light: importing scoring/catalog belongs only
     # to the worker, never to this loop.
     directory = Path(config['data_dir']).expanduser().resolve()
@@ -205,7 +209,7 @@ def run(config):
         lock.close()
         raise RuntimeError('another controller/harvester owns this data directory')
     lock.seek(0); lock.truncate(); lock.write(f'controller={os.getpid()}\n'); lock.flush()
-    workers = Workers(config, lock)
+    workers = Workers(config, lock, config_file)
     stop = threading.Event()
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, lambda *_: stop.set())
@@ -269,7 +273,11 @@ def run(config):
                     else:
                         policy.since = now
             elif workers.process is None:
-                workers.start()
+                try:
+                    workers.start()
+                except (OSError, ValueError) as exc:
+                    error = str(exc)
+                    state.update(state="error", reasons=[error])
             pids = workers.pids()
             sequences = {s['path']: samples.get(s['name'], {}).get('token') for s in config['sources'] if s['kind'] == 'activity'}
             checkpoint = directory/'leaderboards_public.json'
@@ -314,7 +322,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
     try:
-        return run(load_config(args.config))
+        return run(load_config(args.config), args.config)
     except (ValueError, OSError, RuntimeError) as error:
         LOG.error('%s', error)
         return 1
