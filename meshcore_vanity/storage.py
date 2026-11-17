@@ -303,9 +303,9 @@ def merge_compute_ledgers(ledgers: Iterable[Mapping[str, Mapping[str, Any]]]) ->
 # --- Single-instance lock --------------------------------------------------
 
 
-def acquire_single_instance_lock(paths: Paths):
+def acquire_single_instance_lock(paths: Paths, *, allow_inherited: bool = True):
     ensure_secure_directory(paths)
-    inherited = os.environ.pop("MESHCORE_LOCK_FD", None)
+    inherited = os.environ.pop("MESHCORE_LOCK_FD", None) if allow_inherited else None
     if inherited is not None:
         fd = int(inherited)
         actual, expected = os.fstat(fd), paths.lock.stat()
@@ -391,8 +391,17 @@ def build_state_payload(
     return add_integrity_hash(payload)
 
 
+def retained_records(unique, hall, categories):
+    """The union of identities referenced by any retained board."""
+    records = {}
+    for board in (unique, hall, *categories.values()):
+        for record in board.values():
+            records.setdefault(record["public_key"], record)
+    return records
+
+
 def write_lookup_outputs(unique: Mapping[str, Record], paths: Paths,
-                         keep_backup: bool = True) -> None:
+                         keep_backup: bool = True, *, private_records=None) -> None:
     """A scannable public index, and a separate private-key lookup table."""
     ordered = ranked(unique.values())
     lines = []
@@ -417,7 +426,7 @@ def write_lookup_outputs(unique: Mapping[str, Record], paths: Paths,
             "seed": record.get("seed"),
             "score": int(record["score"]),
         }
-        for record in ordered
+        for record in (ranked(private_records.values()) if private_records is not None else ordered)
     }
     atomic_write_json(
         paths.private_key_map,
@@ -468,7 +477,8 @@ def checkpoint(
         *common, private=False, compute_sources=compute_sources),
                       private=False, keep_backup=keep_backup)
     write_public_leaderboard_text(hall, config.paths, keep_backup=keep_backup)
-    write_lookup_outputs(unique, config.paths, keep_backup=keep_backup)
+    write_lookup_outputs(unique, config.paths, keep_backup=keep_backup,
+                         private_records=retained_records(unique, hall, categories))
 
 
 MAX_HISTORY_BYTES = 32 * 1024 * 1024
@@ -548,6 +558,15 @@ def _insert_restored(
     insert_unique(unique, record, config.top_repeater_ids)
     insert_by_public_key(hall, record, config.top_vanity_keys, config.max_per_signature)
     insert_category(categories, record, config)
+
+
+def rank_private_records(records, config):
+    """Use the same eligibility and retention rules for every private merge."""
+    unique, hall = {}, {}
+    categories = empty_category_boards(config)
+    for record in records:
+        _insert_restored(dict(record), unique, hall, categories, config)
+    return unique, hall, categories
 
 
 def _restore_records(records, config: BoardConfig, progress=None, verifier=None):
@@ -846,11 +865,7 @@ def merge_state_files(
         ledgers.append(compute_ledger_from_payload(lineage))
         statistics_approximate |= bool(metadata.get("statistics_approximate", False)) or not bool(metadata)
 
-    unique: Board = {}
-    hall: Board = {}
-    categories = empty_category_boards(config)
-    for record in candidates_by_key.values():
-        _insert_restored(dict(record), unique, hall, categories, config)
+    unique, hall, categories = rank_private_records(candidates_by_key.values(), config)
     compute_sources = merge_compute_ledgers(ledgers)
     attempts, elapsed, events = compute_ledger_totals(compute_sources)
     return MergeResult(

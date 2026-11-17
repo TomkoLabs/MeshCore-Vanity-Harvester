@@ -292,14 +292,24 @@ def set_gpu_policy(path, mode, config):
     print('Search intent and controller availability were not changed.')
 
 
+class PrivateArgumentParser(argparse.ArgumentParser):
+    def error(self, _message):
+        # argparse normally repeats rejected arguments, which may be secrets.
+        self.exit(2, 'meshcore: invalid private-transfer arguments; keys belong on stdin. See meshcore help.\n')
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog='meshcore', description='Manage idle-only MeshCore harvesting.',
+    argv = list(sys.argv[1:] if argv is None else argv)
+    parser_type = PrivateArgumentParser if any(x in ('exportprivate', 'importprivate') for x in argv) else argparse.ArgumentParser
+    parser = parser_type(prog='meshcore', description='Manage idle-only MeshCore harvesting.',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Everyday commands:
   help / --help       Show this complete command list; works with controller stopped
   set strict          Save immediate aggregate NVIDIA GPU activity blocking (default)
   set workstation     Save locked Linux/NVIDIA sharing policy; restart to apply
   setduty <1–100>     Save GPU search duty; applies at next GPU worker start
+  exportprivate       Pipe private keys from all saved boards; --show for a terminal
+  importprivate       Validate stdin, temporarily hold the receiver, merge and resume
   top [N]             Show saved public results (default: 20); never starts searching
   locate [selector]   Show paths/revision; selectors: app, config, data, control, key-file
   start / stop        Enable idle-only search / pause search persistently
@@ -313,22 +323,32 @@ def main(argv=None):
   foreground         Run the controller in this terminal
 
 Waiting with a countdown is healthy. Start never bypasses the idle window.
+Private import validates first, holds the running receiver without sudo, then
+restores control with fresh idle checks. Terminal paste ends with Ctrl+D.
 Find your data: cd "$(meshcore locate data)"
 Only native system-service changes may request sudo.""")
-    parser.add_argument('action', choices=['help','set','setduty','top','locate','service','start','stop','restart','status','logs','foreground','prepare-service'])
+    parser.add_argument('action', choices=['help','set','setduty','exportprivate','importprivate','top','locate','service','start','stop','restart','status','logs','foreground','prepare-service'])
     parser.add_argument('argument', nargs='?', help='policy mode, top count, locate selector, or service action')
     parser.add_argument('-f', '--follow', action='store_true', help='follow logs')
+    parser.add_argument('--show', action='store_true', help='explicitly display exportprivate keys as plain lines')
     parser.add_argument('--config', type=Path, default=config_path(), help='host configuration path')
     args = parser.parse_args(argv)
     if args.argument and args.action not in ('set','setduty','top','locate','service'):
         parser.error('this command does not accept an extra argument')
+    if args.show and args.action != 'exportprivate':
+        parser.error('--show is only for exportprivate')
+    if args.follow and args.action in ('exportprivate', 'importprivate'):
+        parser.error('private transfer does not accept --follow')
     if args.action == 'help':
         parser.print_help()
         return 0
     try:
         config = load_config(args.config)
         control = Path(config['control_dir']).expanduser()
-        if args.action == 'set':
+        if args.action in ('exportprivate', 'importprivate'):
+            from .private_transfer import run
+            return run(args.action, config, args.show)
+        elif args.action == 'set':
             if args.argument not in ('strict', 'workstation'):
                 raise ValueError('set requires strict or workstation')
             set_gpu_policy(args.config, args.argument, config)

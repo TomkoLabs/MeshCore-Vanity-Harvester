@@ -16,8 +16,9 @@ Results land in `data/`:
 | `before_score_11_*.private.json` | **private** | preserved snapshots from the previous scorer |
 | `before_merge_*.private.json` | **private** | complete destination input preserved before merging |
 
-To use an identity: find it in `repeater_ids_public.jsonl`, take its
-`public_key`, and look that up in `private_keys_by_public_key.json`.
+To use an identity: find it on a public board, take its `public_key`, and look
+that up in `private_keys_by_public_key.json`. The lookup includes every identity
+referenced by any of the six retained boards, not just the repeater-ID list.
 
 The six boards are: one best key per six-character repeater ID; an overall
 hall of fame; and one board each for word, single-run, periodic and sequence patterns, so
@@ -273,7 +274,98 @@ Resuming from the saved leaderboards.
   500 repeater IDs, 500 hall entries, 26B keys tried over 2d 17h
 ```
 
-## Using multiple computers
+## Private-key pipes
+
+The installed CLI can merge current boards without copying snapshot files:
+
+```bash
+ssh source-host 'meshcore exportprivate' | ssh destination-host 'meshcore importprivate'
+```
+
+Use SSH encryption and trusted endpoints. The command on the right imports;
+the source is read-only and can keep searching. Export reads one atomic,
+integrity-checked private checkpoint into memory and verifies it before emitting
+anything. It exports only the union of the repeater-ID board, hall of fame and
+the word, single-run, periodic and sequence boards. It excludes history, archives,
+unretained material and unrelated lookup entries. Each board currently holds up
+to 500 identities, giving a deduplicated upper bound of 3,000 rather than 500.
+The bound is calculated from the supported board definitions.
+
+The current private store does not support public-only retained entries. A
+missing/mismatched private key is corruption and aborts the export; it is not a
+silently skipped identity. The diagnostic reports zero public-only skips. If a
+checkpoint is unreadable or fails its integrity hash, its verified backup may be
+used with a stderr diagnostic. If neither is valid, recover the existing state
+before retrying; the commands do not reset corrupt data to an empty leaderboard.
+
+Pipe protocol version 1 is ASCII text: `MESHCORE-PRIVATE 1 N`, exactly N lines of
+128 hexadecimal characters (64-byte private keys), then `END MESHCORE-PRIVATE 1 N`
+and EOF. The marker and count carry no ranking information. Extra data, missing
+keys/marker, unsupported versions, invalid keys or excessive size abort the
+whole import before any destination write. Stdout is reserved for exports;
+diagnostics and import counts go to stderr. Do not use `--show` in a pipe.
+
+The importer derives public identities with the existing verification code,
+deduplicates by public identity and scores with the destination's current rules.
+Verification without supplied public keys can take longer than loading a local
+snapshot. No source rank, score, counter, runtime configuration or campaign
+progress is accepted. Once the writer lock is acquired, the current destination
+boards are included and existing eligibility, size and diversity limits decide
+what survives. The normal private archive, backup and atomic checkpoint paths
+preserve recovery and regenerate matching public/private outputs; the key map
+contains all retained identities. Local compute counters and GPU campaign files
+are unchanged. Reimporting an unchanged set is a no-op.
+
+The receiving command manages a temporary controller hold automatically, without
+sudo. Only after validating all input does it serialize with other imports and
+try the existing data lock. If the controller owns it, the command uses the
+owner-local control directory to request checkpoint/drain and a confirmed lock
+release. The controller service stays running. The importer then acquires the
+actual lock and rereads the latest committed destination state before merging.
+
+The hold is separate from saved search intent. Paused search stays paused, a
+stopped service stays stopped, and your latest manual start/stop wins. After the
+import, the controller reacquires the data lock and starts with fresh monitoring
+and the full cooldown. It holds no in-memory boards; each new worker loads the
+updated checkpoint/key map. Boot settings and duty do not change.
+
+A process-lifetime import lock and a 120-second request expiry make abandoned
+holds recoverable. Even after expiry, the controller must acquire the actual data
+lock before launching anything. Concurrent imports serialize or time out safely.
+An unrelated writer is never killed or bypassed. Ordinary interruption removes
+the hold; commit uses the existing atomic recovery path and defers catchable
+signals until its outputs are complete. A committed merge with unconfirmed
+controller restoration is reported separately. Inspect `meshcore status`; if a
+restart is needed, `meshcore restart` preserves saved search intent. Upgrade older
+controllers before using this handoff. Never remove an active writer's lock file.
+[Service behavior and troubleshooting](idle-services.md#private-leaderboard-transfer).
+
+If noninteractive SSH does not find the installed wrapper, use its full path:
+
+```bash
+ssh source-host '$HOME/.local/bin/meshcore exportprivate' | \
+  ssh destination-host '$HOME/.local/bin/meshcore importprivate'
+```
+
+For manual copy/paste, run `meshcore exportprivate --show` on the source. This is
+the explicit permission to display plain private-key lines in a terminal. Run
+`meshcore importprivate` interactively on the destination, paste the lines and
+finish with Ctrl+D. Echo is disabled for the paste and restored on completion or
+catchable interruption. Never supply keys as arguments or paste them into logs.
+Without `--show`, an interactive export refuses to display secrets. Bare key lines
+are accepted only from an interactive terminal, so a truncated pipe cannot be
+mistaken for a complete manual paste.
+
+This is a one-way merge, not a sync service. To combine three computers, import
+B's and C's boards into A, then export A's combined boards to B and C. Apply the
+same destination stop/retry/start sequence each time. Each destination retains
+its own counters, campaign progress and results that still qualify.
+
+## Offline snapshot merging
+
+The older file-based workflow below remains available when transferring legacy
+formats or deliberately combining per-node work counters as well as identities.
+For current leaderboards without files, prefer the key-only pipe above.
 
 Run one independent harvester per computer and periodically merge their private
 snapshots. This is deliberately offline: there is no shared-file locking, no

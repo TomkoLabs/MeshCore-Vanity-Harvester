@@ -3,8 +3,10 @@
 Changes should preserve four invariants. Each has a test that will catch you if
 you break it; please keep those tests honest rather than relaxing them.
 
-1. **Generated private material never leaves the data directory.** Not into
-   Git, logs, public snapshots or test fixtures.
+1. **Generated private material stays private.** Never put it in Git, logs,
+   public snapshots or committed test fixtures. The owner's explicit
+   `exportprivate` command may stream retained leaderboard keys to stdout;
+   interactive display requires `--show`. Diagnostics never contain keys.
    Guarded by `PersistenceTests.test_public_snapshot_contains_no_secrets`.
 
 2. **One extra rarity bit always outranks every aesthetic bonus combined.**

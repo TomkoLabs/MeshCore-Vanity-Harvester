@@ -22,6 +22,7 @@ from .duty import read_duty, validate_duty
 from . import source_revision
 from .idle import IdlePolicy
 from .gpu_policy import policy_info, validate_policy
+from .import_handoff import ControllerHandoff
 from .monitors import Resources, Sampler, inference_sample
 
 LOG = logging.getLogger('meshcore')
@@ -209,6 +210,11 @@ def run(config, config_file=None):
         lock.close()
         raise RuntimeError('another controller/harvester owns this data directory')
     lock.seek(0); lock.truncate(); lock.write(f'controller={os.getpid()}\n'); lock.flush()
+    try:
+        handoff = ControllerHandoff(control, directory, lock)
+    except BaseException:
+        lock.close()
+        raise
     workers = Workers(config, lock, config_file)
     stop = threading.Event()
     for signum in (signal.SIGINT, signal.SIGTERM):
@@ -236,6 +242,8 @@ def run(config, config_file=None):
             except (OSError, ValueError, KeyError):
                 intent = dict(enabled=False)
                 error = 'invalid intent file'
+            request = handoff.request()
+            holding = bool(request) or not handoff.owned
             # Paused controllers need only intent/heartbeat checks. Stop expensive
             # GPU/process/HTTP polling after workers drain; recreate all monitors
             # on resume so cached observations can never satisfy the idle gate.
@@ -251,7 +259,11 @@ def run(config, config_file=None):
             samples = ({name: sampler.latest for name, sampler in samplers.items()}
                        if samplers else paused_samples(config))
             now = time.monotonic()  # Captured after immutable sampler snapshots.
+            if holding:
+                samples['private import'] = dict(observed=now, busy=['temporary writer handoff'])
             state = policy.update(now, time.time(), intent['enabled'] and not stop.is_set(), samples)
+            if holding and intent['enabled']:
+                state['state'] = 'importing'
             gpu_activity = dict(policy_info(config['resources']), pending=False)
             gpu_activity.update(samples.get('resources', {}).get('gpu_activity') or {})
             last_gpu_trigger = gpu_activity.get('last_trigger') or last_gpu_trigger
@@ -272,17 +284,28 @@ def run(config, config_file=None):
                         state['state'] = 'yielding'
                     else:
                         policy.since = now
-            elif workers.process is None:
+            elif workers.process is None and handoff.owned and not request:
                 try:
                     workers.start()
                 except (OSError, ValueError) as exc:
                     error = str(exc)
                     state.update(state="error", reasons=[error])
             pids = workers.pids()
+            if handoff.update(request, not pids and workers.process is None):
+                # There are no boards in this supervisor. Every new worker
+                # reloads the latest committed snapshot under the inherited
+                # data lock. Discard monitors too: import never skips the fresh
+                # resource/inference checks or the full production cooldown.
+                for sampler in samplers.values():
+                    sampler.closed.set()
+                samplers = {}
+                policy.since = time.monotonic()
+                policy.blocked = True
             sequences = {s['path']: samples.get(s['name'], {}).get('token') for s in config['sources'] if s['kind'] == 'activity'}
             checkpoint = directory/'leaderboards_public.json'
             state.update(host=socket.gethostname(), revision=rev, enabled=intent['enabled'],
                 controller_pid=os.getpid(), monotonic=time.monotonic(), updated_at=time.time(),
+                import_handoff=handoff.status(request),
                 worker_pids=pids, activity_sequence=sequences, monitoring=samples,
                 monitoring_paused=not monitoring and not samplers,
                 idle_delay_seconds=config['idle_seconds'], last_yield_seconds=workers.last_yield,
@@ -313,6 +336,7 @@ def run(config, config_file=None):
         for sampler in samplers.values():
             sampler.closed.set()
         lock.close()
+        handoff.guard.close()
     return 0
 
 

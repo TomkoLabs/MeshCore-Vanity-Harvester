@@ -1,5 +1,28 @@
 # Changelog
 
+## 2026-11-17 (automatic import handoff)
+
+- `meshcore importprivate` validates all input, then temporarily holds a running
+  destination controller without sudo. Workers checkpoint before releasing the
+  data lock; new workers reload merged boards after reacquisition and fresh checks.
+- Imports serialize, saved/manual search intent and duty remain authoritative,
+  and stopped services stay stopped. Process-lifetime leases and bounded expiry
+  recover abandoned holds without bypassing a busy writer lock. Committed merges
+  and unconfirmed controller restoration are reported separately.
+
+## 2026-11-17 (private leaderboard transfer)
+
+- `meshcore exportprivate` streams the deduplicated private identities from all
+  six retained boards; `importprivate` validates the entire stream before merging
+  with the destination's current scoring and retention rules. Counts and an end
+  marker detect truncation. Source ranks, counters and campaigns are not imported.
+- Explicit `--show` enables terminal export; interactive import suppresses echo.
+  A busy writer requires an explicit destination controller stop and retry, with
+  no automatic changes to service/search/boot intent.
+- The private lookup map covers every retained board, including identities that
+  do not appear on the repeater-ID board. Existing native binaries, search policy,
+  duty settings and cooldown are unchanged.
+
 ## GPU duty cycle
 
 - `meshcore setduty 1..100` saves per-machine GPU pacing, default 100. It applies

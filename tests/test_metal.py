@@ -100,6 +100,7 @@ class PlatformTests(unittest.TestCase):
         original = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
         try:
             with host(), tempfile.TemporaryDirectory() as directory, \
+                 mock.patch.dict(os.environ, {'MESHCORE_CONFIG': str(Path(directory)/'host.json')}), \
                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
                  mock.patch("meshcore_vanity.cli.find_binary", return_value=Path("/backend")), \
                  mock.patch("meshcore_vanity.cli.detect_capabilities", return_value=CAPS), \

@@ -256,6 +256,51 @@ recovery folder. Interrupted upgrades stop with recovery instructions; never sta
 a second writer. Host-specific batches and measured results belong in private
 deployment documentation.
 
+## Private leaderboard transfer
+
+`meshcore exportprivate` reads one consistent saved private checkpoint without
+changing the source or stopping its search. `meshcore importprivate` validates a
+complete stream before touching destination control. Use the normal pipeline:
+
+```bash
+ssh source-host 'meshcore exportprivate' | ssh destination-host 'meshcore importprivate'
+```
+
+The receiving command automatically requests an owner-level temporary hold,
+without sudo or terminal authentication. The controller checkpoints/drains its
+owned workers, releases the existing data lock and stays running. Import acquires
+that lock before reading the latest destination state. After release, the
+controller reacquires it; every new worker loads the merged checkpoint instead
+of retaining pre-import boards. Fresh monitors and the full production cooldown
+apply. Saved search intent, duty and boot settings are never rewritten: paused
+search remains paused, stopped service remains stopped, and a concurrent manual
+start/stop is honored.
+
+`status.import_handoff` shows the controller's lock ownership and handoff phase.
+Importers serialize with a separate process-lifetime lock. Requests expire after
+120 seconds and are ignored immediately when their process/lease disappears;
+the controller still cannot resume until the actual data lock is free. Ordinary
+failure/interruption removes the hold and waits for confirmed restoration.
+Malformed/truncated input requests no hold. No private data enters these control
+files or diagnostics. Neither a mouse monitor nor a background sync service is
+involved.
+
+If an unrelated writer owns the lock, inspect it and retry the complete pipeline
+after it finishes. Do not kill it or remove lock files. Older controllers must be
+upgraded before they support the automatic handoff. `meshcore stop` still pauses
+search persistently and normally retains the controller lock; it is not an import
+prerequisite. If a merge commits but restoration cannot be confirmed, that result
+is reported separately: inspect `meshcore status`, then run `meshcore restart` if
+a restart is needed. This preserves saved search intent; starting an intentionally
+stopped system service may require administrator authentication. The import itself
+never calls the service manager or prompts for credentials.
+
+See [private-key pipes](search-and-storage.md#private-key-pipes) for the versioned
+format, all-board deduplication, manual paste with echo suppressed, current-rule
+reranking and recovery details. If SSH cannot find the CLI, use
+`$HOME/.local/bin/meshcore` inside each quoted remote command. Neither command
+exposes keys in diagnostics.
+
 ## GPU duty cycle
 
 `meshcore setduty 70` atomically saves the one per-machine `gpu_duty_percent`
