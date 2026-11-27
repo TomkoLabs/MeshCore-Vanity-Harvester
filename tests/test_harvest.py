@@ -268,6 +268,18 @@ class HarvestProtocolTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.engine._harvest_event(value, (0, 0.0, 0), 28_000_000)
 
+    def test_pacing_keeps_completed_wait_totals_when_available(self):
+        payload = {"type": "pacing", "attempts": 10_000, "elapsed_secs": 2.0, "replayed_attempts": 0,
+                   "batch_seconds": 0.022, "pause_seconds": 0.002}
+        previous = self.engine._harvest_event(payload, (0, 0.0, 0), 28_000_000)
+        self.assertNotIn("actual_wait_seconds_total", self.engine.pacing)
+
+        totals = {"waits_completed": 4, "requested_wait_seconds_total": 0.010, "actual_wait_seconds_total": 0.095}
+        self.engine._harvest_event(dict(payload, attempts=20_000, elapsed_secs=3.0, **totals), previous, 28_000_000)
+        self.assertEqual(self.engine.pacing["native_elapsed_seconds"], 3.0)
+        self.assertEqual({field: self.engine.pacing[field] for field in totals}, totals)
+        self.assertEqual(self.engine.session_attempts, 20_000)
+
     def test_qualifying_material_is_verified_before_recording(self):
         key = ("2"*20 + hashlib.sha256(b"protocol").hexdigest().upper())[:64]
         with mock.patch("meshcore_vanity.engine_gpu.normalize_external_private_key", side_effect=ValueError("bad pair")), \

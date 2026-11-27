@@ -86,3 +86,10 @@ Added a shared CUDA/Metal completed-batch loop and interruptible proportional
 wait in `src/duty.rs`. Batch kernels, chain generation and overflow replay are
 unchanged. The supervisor protocol acknowledges GPU duty and reports completed
 counters before pacing; stdin-stop wakes the worker. CPU search is unchanged.
+
+## 2026-11-25: Bounded pacing wait credit
+
+The shared batch loop now measures actual interruptible wait time and credits
+late wakeups against subsequent pause budgets. A wall-time cap and a duty-scaled
+cap bound the credit. Progress events expose completed wait durations for
+diagnostics. CUDA and Metal kernels retain the existing code.

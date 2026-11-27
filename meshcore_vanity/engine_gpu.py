@@ -970,7 +970,11 @@ class KeygenEngine:
             with self.lock:
                 if kind == 'pacing':
                     self.pacing = dict(batch_seconds=payload.get('batch_seconds'),
-                                       pause_seconds=payload.get('pause_seconds'), observed_monotonic=time.monotonic())
+                                       pause_seconds=payload.get('pause_seconds'), native_elapsed_seconds=elapsed,
+                                       observed_monotonic=time.monotonic())
+                    for field in ('waits_completed', 'requested_wait_seconds_total', 'actual_wait_seconds_total'):
+                        if field in payload:
+                            self.pacing[field] = payload[field]
                 self.progress["harvest_attempts_total"] += attempts - previous[0]
                 self.session_attempts += attempts - previous[0]
                 self.progress["harvest_replayed_attempts_total"] += replayed - previous[2]

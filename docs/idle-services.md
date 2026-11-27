@@ -321,11 +321,16 @@ a paused search remains paused. CPU-only operation keeps the saved setting for
 future GPU use and does not pace CPU workers.
 
 CUDA/Metal policy-v2 harvesters measure a completed batch using a monotonic clock
-and insert `batch_seconds * (100 / duty - 1)` seconds after accounting for matches
-and attempts: 350 ms at 70% gives a 150 ms pause. The wait is interruptible by the
-existing stdin-stop protocol and bounded by the campaign deadline. At 100%, no
-pacing wait is inserted. Pacing remains running search with GPU ownership; it
-does not reset cooldown or alter checkpoint/replay behavior or batch sizes.
+and budget `batch_seconds * (100 / duty - 1)` seconds after accounting for matches
+and attempts. A 350 ms batch at 70% budgets 150 ms. Actual time spent in the
+interruptible wait is measured separately from progress output. Late wakeups pay
+for subsequent pause budgets once, with credit capped at the smaller of 150 ms or
+the pause budget for two seconds of work at the selected duty. At 90% the cap can
+absorb a 100 ms late wakeup without allowing a long stall to fund a prolonged
+burst. Pacing events include cumulative requested and actual time for completed
+waits. The existing stdin-stop protocol and campaign deadline bound each wait.
+At 100%, no pacing wait is inserted. Pacing retains GPU ownership and leaves
+cooldown, checkpoint/replay behavior and batch sizes as before.
 Legacy GPU prefix campaigns or an older native binary without `gpu-duty-v1`
 reject reduced duty before launching GPU search. Rebuild the selected CUDA or
 Metal backend as part of the upgrade; CPU-only fallback remains available.
